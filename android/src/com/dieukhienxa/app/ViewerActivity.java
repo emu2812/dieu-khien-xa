@@ -23,7 +23,6 @@ import android.graphics.pdf.PdfDocument;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.CancellationSignal;
-import android.os.CancellationSignal;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
@@ -855,7 +854,7 @@ public class ViewerActivity extends Activity {
                                          CancellationSignal signal,
                                          LayoutResultCallback callback,
                                          Bundle extras) {
-                        if (signal.isCancelled()) {
+                        if (signal.isCanceled()) {
                             callback.onLayoutCancelled();
                             return;
                         }
