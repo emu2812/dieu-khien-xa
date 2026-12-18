@@ -80,8 +80,7 @@ func (c *wsConn) open(sealed []byte) ([]byte, error) {
 func (c *wsConn) noteEncDrop(err error) {
 	n := c.encDrops.Add(1)
 	if n == 1 || n%100 == 0 {
-		fmt.Printf("Cảnh báo mã hóa: bỏ qua tin không giải mã được (%v), tổng %d tin.
-", err, n)
+		fmt.Printf("Cảnh báo mã hóa: bỏ qua tin không giải mã được (%v), tổng %d tin.\n", err, n)
 		logSession("Bỏ tin mã hóa không giải được: %v (tổng %d)", err, n)
 	}
 }
