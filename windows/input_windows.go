@@ -1,0 +1,232 @@
+package main
+
+// Thực thi lệnh điều khiển thật bằng SendInput qua syscall.
+
+import (
+	"strings"
+	"time"
+	"unicode/utf16"
+	"unsafe"
+)
+
+var procSendInput = user32.NewProc("SendInput")
+
+const (
+	inputMouse    = 0
+	inputKeyboard = 1
+
+	mouseMove       = 0x0001
+	mouseLeftDown   = 0x0002
+	mouseLeftUp     = 0x0004
+	mouseRightDown  = 0x0008
+	mouseRightUp    = 0x0010
+	mouseMiddleDown = 0x0020
+	mouseMiddleUp   = 0x0040
+	mouseWheel      = 0x0800
+	mouseAbsolute   = 0x8000
+
+	keyUpFlag    = 0x0002
+	keyUnicode   = 0x0004
+	wheelDelta   = 120
+)
+
+// Cấu trúc khớp INPUT/MOUSEINPUT/KEYBDINPUT trên Windows amd64 (INPUT = 40 byte).
+type mouseInput struct {
+	dx, dy    int32
+	mouseData uint32
+	flags     uint32
+	time      uint32
+	extra     uintptr
+}
+type mouseEvent struct {
+	typ uint32
+	_   uint32
+	mi  mouseInput
+}
+type keybdInput struct {
+	vk    uint16
+	scan  uint16
+	flags uint32
+	time  uint32
+	extra uintptr
+}
+type keyEvent struct {
+	typ uint32
+	_   uint32
+	ki  keybdInput
+	_   [8]byte // đệm cho đủ kích thước union của INPUT
+}
+
+func sendMouse(dx, dy int32, data, flags uint32) {
+	ev := mouseEvent{typ: inputMouse, mi: mouseInput{dx: dx, dy: dy, mouseData: data, flags: flags}}
+	procSendInput.Call(1, uintptr(unsafe.Pointer(&ev)), unsafe.Sizeof(ev))
+}
+
+func sendKey(vk, scan uint16, flags uint32) {
+	ev := keyEvent{typ: inputKeyboard, ki: keybdInput{vk: vk, scan: scan, flags: flags}}
+	procSendInput.Call(1, uintptr(unsafe.Pointer(&ev)), unsafe.Sizeof(ev))
+}
+
+// absXY đổi tọa độ chuẩn hóa 0..1 sang tọa độ tuyệt đối 0..65535 của SendInput.
+func absXY(x, y float64) (int32, int32) {
+	if x < 0 {
+		x = 0
+	}
+	if x > 1 {
+		x = 1
+	}
+	if y < 0 {
+		y = 0
+	}
+	if y > 1 {
+		y = 1
+	}
+	return int32(x * 65535), int32(y * 65535)
+}
+
+func mouseMoveTo(x, y float64) {
+	dx, dy := absXY(x, y)
+	sendMouse(dx, dy, 0, mouseMove|mouseAbsolute)
+}
+
+func doTap(x, y float64) {
+	mouseMoveTo(x, y)
+	sendMouse(0, 0, 0, mouseLeftDown)
+	time.Sleep(40 * time.Millisecond)
+	sendMouse(0, 0, 0, mouseLeftUp)
+}
+
+func doDown(x, y float64) {
+	mouseMoveTo(x, y)
+	sendMouse(0, 0, 0, mouseLeftDown)
+}
+
+func doMove(x, y float64) { mouseMoveTo(x, y) }
+
+func doUp(x, y float64) {
+	mouseMoveTo(x, y)
+	sendMouse(0, 0, 0, mouseLeftUp)
+}
+
+func doSwipe(x1, y1, x2, y2 float64, ms int) {
+	if ms <= 0 {
+		ms = 300
+	}
+	if ms > 3000 {
+		ms = 3000
+	}
+	steps := ms / 16
+	if steps < 5 {
+		steps = 5
+	}
+	if steps > 120 {
+		steps = 120
+	}
+	doDown(x1, y1)
+	stepDur := time.Duration(ms) * time.Millisecond / time.Duration(steps)
+	for i := 1; i <= steps; i++ {
+		t := float64(i) / float64(steps)
+		mouseMoveTo(x1+(x2-x1)*t, y1+(y2-y1)*t)
+		time.Sleep(stepDur)
+	}
+	sendMouse(0, 0, 0, mouseLeftUp)
+}
+
+func doButton(b string) {
+	switch b {
+	case "right":
+		sendMouse(0, 0, 0, mouseRightDown)
+		time.Sleep(40 * time.Millisecond)
+		sendMouse(0, 0, 0, mouseRightUp)
+	case "middle":
+		sendMouse(0, 0, 0, mouseMiddleDown)
+		time.Sleep(40 * time.Millisecond)
+		sendMouse(0, 0, 0, mouseMiddleUp)
+	case "scrollup":
+		sendMouse(0, 0, wheelDelta, mouseWheel)
+	case "scrolldown":
+		sendMouse(0, 0, uint32(int32(-wheelDelta)), mouseWheel)
+	case "back": // nút Back của điện thoại -> Back trình duyệt trên PC
+		pressVK(0xA6) // VK_BROWSER_BACK
+	case "home": // -> phím Windows
+		pressVK(0x5B) // VK_LWIN
+	case "recents": // -> Win+Tab
+		comboVK(0x5B, 0x09)
+	}
+}
+
+var vkMap = map[string]uint16{
+	"Enter": 0x0D, "Backspace": 0x08, "Tab": 0x09, "Escape": 0x1B,
+	"ArrowUp": 0x26, "ArrowDown": 0x28, "ArrowLeft": 0x25, "ArrowRight": 0x27,
+	"Delete": 0x2E, "Home": 0x24, "End": 0x23, "PageUp": 0x21, "PageDown": 0x22,
+	"F1": 0x70, "F2": 0x71, "F3": 0x72, "F4": 0x73, "F5": 0x74, "F6": 0x75,
+	"F7": 0x76, "F8": 0x77, "F9": 0x78, "F10": 0x79, "F11": 0x7A, "F12": 0x7B,
+	"Space": 0x20,
+}
+
+func pressVK(vk uint16) {
+	sendKey(vk, 0, 0)
+	time.Sleep(30 * time.Millisecond)
+	sendKey(vk, 0, keyUpFlag)
+}
+
+func comboVK(mod, vk uint16) {
+	sendKey(mod, 0, 0)
+	time.Sleep(30 * time.Millisecond)
+	sendKey(vk, 0, 0)
+	time.Sleep(30 * time.Millisecond)
+	sendKey(vk, 0, keyUpFlag)
+	sendKey(mod, 0, keyUpFlag)
+}
+
+func doKey(k string) {
+	switch strings.ToLower(k) {
+	case "ctrl+c":
+		comboVK(0x11, 'C') // VK_CONTROL + C
+		return
+	case "ctrl+v":
+		comboVK(0x11, 'V')
+		return
+	case "ctrl+a":
+		comboVK(0x11, 'A')
+		return
+	case "ctrl+x":
+		comboVK(0x11, 'X')
+		return
+	case "ctrl+z":
+		comboVK(0x11, 'Z')
+		return
+	case "alt+tab":
+		comboVK(0x12, 0x09) // VK_MENU + Tab
+		return
+	case "win":
+		pressVK(0x5B)
+		return
+	}
+	if vk, ok := vkMap[k]; ok {
+		pressVK(vk)
+	}
+}
+
+// doText gõ từng ký tự Unicode (gõ được tiếng Việt có dấu).
+func doText(s string) {
+	for _, r := range s {
+		if r == '\n' {
+			pressVK(0x0D)
+			continue
+		}
+		if r == '\r' {
+			continue
+		}
+		if r == '\t' {
+			pressVK(0x09)
+			continue
+		}
+		// Ký tự ngoài BMP: gửi cặp surrogate UTF-16.
+		for _, u := range utf16.Encode([]rune{r}) {
+			sendKey(0, u, keyUnicode)
+			sendKey(0, u, keyUnicode|keyUpFlag)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}

@@ -1,0 +1,32 @@
+# Điều Khiển Xa — giao thức chung (mọi thành phần phải theo đúng)
+
+App điều khiển từ xa hai chiều kiểu UltraViewer: điện thoại Android ↔ máy tính Windows.
+Máy chủ trung chuyển: Cloudflare Worker + Durable Object, tại
+https://dieu-khien-xa.nguyenhailinh140101.workers.dev
+
+## Kết nối
+WebSocket: wss://dieu-khien-xa.nguyenhailinh140101.workers.dev/ws?role=host|viewer&code=NNNNNN&pass=NNNN
+- code: 6 chữ số do máy chủ (host) tự sinh ngẫu nhiên, pass: 4 chữ số do host tự sinh.
+- Host kết nối trước để đăng ký code+pass. Viewer kết nối sau với cùng code+pass.
+- Sai pass hoặc code không tồn tại: server gửi {"t":"err","m":"..."} rồi đóng.
+- Host kết nối lại cùng code+pass: thay thế kết nối host cũ.
+- Một code chỉ một viewer tại một thời điểm; viewer mới thay viewer cũ.
+- Server báo hai phía: {"t":"peer","on":true|false} khi phía kia vào/ra.
+- Ping/pong: client gửi text {"t":"ping"} mỗi 20 giây, server trả {"t":"pong"}.
+
+## Luồng hình (host -> viewer)
+- Binary message = 1 khung JPEG hoàn chỉnh. Tối đa ~10-15 fps, nén chất lượng ~55-70,
+  chiều rộng tối đa 1280 (điện thoại) / 1600 (máy tính), giữ tỉ lệ.
+- Ngay khi viewer vào, host gửi text {"t":"info","w":<rộng thật>,"h":<cao thật>,"name":"<tên máy>","kind":"phone|pc"}
+
+## Điều khiển (viewer -> host), text JSON, tọa độ chuẩn hóa 0..1 theo màn hình host
+- {"t":"tap","x":0.5,"y":0.5}                      chạm/click trái tại điểm
+- {"t":"swipe","x1":..,"y1":..,"x2":..,"y2":..,"ms":300}  vuốt/kéo
+- {"t":"down","x":..,"y":..} {"t":"move","x":..,"y":..} {"t":"up","x":..,"y":..}  giữ-kéo-thả (chuột PC / chạm giữ điện thoại)
+- {"t":"btn","b":"back|home|recents|right|middle|scrollup|scrolldown"}  nút hệ thống / chuột phải / giữa / cuộn
+- {"t":"key","k":"Enter|Backspace|Tab|Escape|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Delete|Home|End|PageUp|PageDown|F1..F12|ctrl+c|ctrl+v|ctrl+a|alt+Tab|win"}  phím đặc biệt (PC)
+- {"t":"text","s":"chuỗi gõ"}                      gõ văn bản (PC: gõ từng ký tự; điện thoại: chèn vào ô đang focus)
+
+## Bảo mật tối thiểu
+- Chỉ relay trong cùng code; không lưu khung hình; pass không ghi log.
+- Host tự sinh code+pass mới mỗi lần mở chế độ chờ kết nối (cho phép đổi thủ công).

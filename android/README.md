@@ -1,0 +1,21 @@
+# Điều Khiển Xa — Android
+
+App Android điều khiển từ xa hai chiều điện thoại ↔ máy tính Windows, kiểu UltraViewer.
+Java thuần, không thư viện ngoài, không Gradle. Package `com.dieukhienxa.app`, minSdk 26, targetSdk 34.
+
+## Hai chế độ
+- **A. Cho máy khác điều khiển điện thoại này**: app sinh mã 6 số + mật khẩu 4 số.
+  Bật quyền trợ năng "Điều Khiển Xa" một lần, bấm Bắt đầu, cho phép chia sẻ màn hình.
+  Máy kia nhập mã + mật khẩu là xem và chạm/vuốt/gõ được trên điện thoại này.
+- **B. Điều khiển máy khác**: nhập mã + mật khẩu của máy kia, xem màn hình toàn màn hình,
+  chạm = tap, vuốt = swipe, giữ-kéo = down/move/up, có thanh nút Back/Home/Gần đây/
+  chuột phải/cuộn, ô gửi chữ, Enter, xóa lùi. Tự kết nối lại khi rớt mạng.
+
+Giao thức: xem `../PROTOCOL.md`. Máy chủ: wss://dieu-khien-xa.nguyenhailinh140101.workers.dev
+
+## Build
+GitHub Actions (`.github/workflows/build.yml`): aapt2 + javac + d8 + zipalign + apksigner,
+xuất `dist/dieu-khien-xa.apk` và commit ngược lại repo.
+Nếu repo có secret `KEYSTORE_B64` (keystore, mật khẩu `dieukhienxa`, alias `dieukhienxa`)
+thì ký bằng khóa cố định để cài đè bản cũ; không có secret thì tự sinh khóa tạm
+(vẫn cài được, nhưng bản sau khác khóa sẽ phải gỡ bản cũ trước).

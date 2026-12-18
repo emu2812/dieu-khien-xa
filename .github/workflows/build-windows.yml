@@ -1,0 +1,45 @@
+name: Build Dieu Khien Xa Windows
+
+on:
+  push:
+    paths:
+      - "windows/**"
+      - ".github/workflows/build-windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+
+      - name: Cross-compile Windows amd64
+        working-directory: windows
+        env:
+          GOOS: windows
+          GOARCH: amd64
+          CGO_ENABLED: "0"
+        run: |
+          mkdir -p dist
+          go vet ./... || true
+          go build -trimpath -ldflags "-s -w" -o dist/dieu-khien-xa.exe .
+          ls -l dist/
+
+      - name: Commit exe back to repo
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f windows/dist/dieu-khien-xa.exe
+          if git diff --cached --quiet; then
+            echo "Exe khong doi, khong can commit."
+          else
+            git commit -m "Build dieu-khien-xa.exe (Windows) [skip ci]"
+            git push
+          fi

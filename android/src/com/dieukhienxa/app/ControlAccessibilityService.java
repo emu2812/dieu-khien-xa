@@ -1,0 +1,243 @@
+package com.dieukhienxa.app;
+
+import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.GestureDescription;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.graphics.Path;
+import android.os.Bundle;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+
+/**
+ * Executes remote control commands on this phone: gestures via
+ * dispatchGesture (including continued strokes for hold-drag),
+ * global actions, and text insertion into the focused field.
+ * Coordinates arrive normalized 0..1; HostService scales them to pixels.
+ */
+public class ControlAccessibilityService extends AccessibilityService {
+
+    private static volatile ControlAccessibilityService instance;
+
+    public static ControlAccessibilityService get() { return instance; }
+    public static boolean isEnabled() { return instance != null; }
+
+    // Continued-stroke state for down/move/up.
+    private GestureDescription.StrokeDescription currentStroke;
+    private float lastX, lastY;
+    private boolean strokeBusy;
+    private float pendingX, pendingY;
+    private boolean hasPendingMove;
+    private boolean pendingUp;
+
+    @Override
+    protected void onServiceConnected() {
+        instance = this;
+    }
+
+    @Override
+    public void onDestroy() {
+        if (instance == this) instance = null;
+        super.onDestroy();
+    }
+
+    @Override
+    public void onAccessibilityEvent(AccessibilityEvent event) { }
+
+    @Override
+    public void onInterrupt() { }
+
+    public void tap(float x, float y) {
+        Path p = new Path();
+        p.moveTo(x, y);
+        dispatch(new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(p, 0, 60))
+                .build(), null);
+    }
+
+    public void longTap(float x, float y) {
+        Path p = new Path();
+        p.moveTo(x, y);
+        dispatch(new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(p, 0, 600))
+                .build(), null);
+    }
+
+    public void swipe(float x1, float y1, float x2, float y2, long ms) {
+        Path p = new Path();
+        p.moveTo(x1, y1);
+        p.lineTo(x2, y2);
+        long dur = Math.max(50, Math.min(2000, ms));
+        dispatch(new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(p, 0, dur))
+                .build(), null);
+    }
+
+    public synchronized void down(float x, float y) {
+        lastX = x; lastY = y;
+        hasPendingMove = false;
+        pendingUp = false;
+        Path p = new Path();
+        p.moveTo(x, y);
+        currentStroke = new GestureDescription.StrokeDescription(p, 0, 1, true);
+        strokeBusy = true;
+        dispatch(new GestureDescription.Builder().addStroke(currentStroke).build(),
+                strokeCallback());
+    }
+
+    public synchronized void move(float x, float y) {
+        if (currentStroke == null) { down(x, y); return; }
+        if (strokeBusy) {
+            pendingX = x; pendingY = y; hasPendingMove = true;
+            return;
+        }
+        continueTo(x, y, true);
+    }
+
+    public synchronized void up(float x, float y) {
+        if (currentStroke == null) { tap(x, y); return; }
+        if (strokeBusy) {
+            pendingX = x; pendingY = y; pendingUp = true; hasPendingMove = false;
+            return;
+        }
+        continueTo(x, y, false);
+    }
+
+    private void continueTo(float x, float y, boolean willContinue) {
+        Path p = new Path();
+        p.moveTo(lastX, lastY);
+        p.lineTo(x, y);
+        lastX = x; lastY = y;
+        currentStroke = currentStroke.continueStroke(p, 0, 50, willContinue);
+        strokeBusy = true;
+        final boolean last = !willContinue;
+        dispatch(new GestureDescription.Builder().addStroke(currentStroke).build(),
+                new GestureResultCallback() {
+                    @Override public void onCompleted(GestureDescription g) { afterStroke(last); }
+                    @Override public void onCancelled(GestureDescription g) { afterStroke(last); }
+                });
+    }
+
+    private GestureResultCallback strokeCallback() {
+        return new GestureResultCallback() {
+            @Override public void onCompleted(GestureDescription g) { afterStroke(false); }
+            @Override public void onCancelled(GestureDescription g) { afterStroke(false); }
+        };
+    }
+
+    private synchronized void afterStroke(boolean finished) {
+        strokeBusy = false;
+        if (finished) {
+            currentStroke = null;
+            hasPendingMove = false;
+            pendingUp = false;
+            return;
+        }
+        if (pendingUp) {
+            pendingUp = false;
+            continueTo(pendingX, pendingY, false);
+        } else if (hasPendingMove) {
+            hasPendingMove = false;
+            continueTo(pendingX, pendingY, true);
+        }
+    }
+
+    private void dispatch(GestureDescription gesture, GestureResultCallback cb) {
+        try { dispatchGesture(gesture, cb, null); }
+        catch (Exception ignored) { }
+    }
+
+    public void globalButton(String b) {
+        switch (b) {
+            case "back": performGlobalAction(GLOBAL_ACTION_BACK); break;
+            case "home": performGlobalAction(GLOBAL_ACTION_HOME); break;
+            case "recents": performGlobalAction(GLOBAL_ACTION_RECENTS); break;
+            default: break;
+        }
+    }
+
+    /** Insert text into the focused editable field; fallback: clipboard paste. */
+    public void insertText(String s) {
+        AccessibilityNodeInfo node = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        if (node != null && node.isEditable()) {
+            CharSequence cur = node.getText();
+            String existing = cur == null ? "" : cur.toString();
+            // Some fields expose hint text as getText(); only append when
+            // there is a real selection/caret inside existing text.
+            int selStart = node.getTextSelectionStart();
+            String next;
+            if (selStart >= 0 && selStart <= existing.length()) {
+                int selEnd = Math.max(selStart, node.getTextSelectionEnd());
+                next = existing.substring(0, selStart) + s + existing.substring(selEnd);
+            } else {
+                next = existing + s;
+            }
+            Bundle args = new Bundle();
+            args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, next);
+            if (node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                node.recycle();
+                return;
+            }
+            node.recycle();
+        }
+        pasteText(s);
+    }
+
+    private void pasteText(String s) {
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("dkx", s));
+        AccessibilityNodeInfo node = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        if (node != null) {
+            node.performAction(AccessibilityNodeInfo.ACTION_PASTE);
+            node.recycle();
+        }
+    }
+
+    public void specialKey(String k) {
+        switch (k) {
+            case "Backspace": {
+                AccessibilityNodeInfo node = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                if (node != null && node.isEditable()) {
+                    CharSequence cur = node.getText();
+                    String existing = cur == null ? "" : cur.toString();
+                    int selStart = node.getTextSelectionStart();
+                    int selEnd = node.getTextSelectionEnd();
+                    String next = null;
+                    if (selStart >= 0 && selEnd > selStart && selEnd <= existing.length()) {
+                        next = existing.substring(0, selStart) + existing.substring(selEnd);
+                    } else if (selStart > 0 && selStart <= existing.length()) {
+                        next = existing.substring(0, selStart - 1) + existing.substring(selStart);
+                    } else if (!existing.isEmpty()) {
+                        next = existing.substring(0, existing.length() - 1);
+                    }
+                    if (next != null) {
+                        Bundle args = new Bundle();
+                        args.putCharSequence(
+                                AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, next);
+                        node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+                    }
+                    node.recycle();
+                }
+                break;
+            }
+            case "Enter": {
+                AccessibilityNodeInfo node = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                boolean done = false;
+                if (node != null) {
+                    if (android.os.Build.VERSION.SDK_INT >= 30) {
+                        done = node.performAction(AccessibilityNodeInfo.ACTION_IME_ENTER);
+                    }
+                    node.recycle();
+                }
+                if (!done) insertText("\n");
+                break;
+            }
+            case "Escape":
+                performGlobalAction(GLOBAL_ACTION_BACK);
+                break;
+            default:
+                break;
+        }
+    }
+}
