@@ -23,15 +23,15 @@ var (
 )
 
 const (
-	waveFormatPCM   = 1
+	micWaveFormatPCM   = 1
 	waveMapper      = 0xFFFFFFFF // WAVE_MAPPER
 	whdrDone        = 0x00000001
 	micSampleRate   = 16000
 	micMaxQueued    = 25 // ~2,5 giây tiếng; đầy thì bỏ đoạn mới để không trễ dồn
 )
 
-// waveFormatEx khớp WAVEFORMATEX (18 byte).
-type waveFormatEx struct {
+// micWaveFormatEx khớp WAVEFORMATEX (18 byte).
+type micWaveFormatEx struct {
 	wFormatTag      uint16
 	nChannels       uint16
 	nSamplesPerSec  uint32
@@ -79,8 +79,8 @@ func startMicPlayback() {
 		return
 	}
 	p := &micPlayer{done: make(chan struct{})}
-	format := waveFormatEx{
-		wFormatTag:      waveFormatPCM,
+	format := micWaveFormatEx{
+		wFormatTag:      micWaveFormatPCM,
 		nChannels:       1,
 		nSamplesPerSec:  micSampleRate,
 		nAvgBytesPerSec: micSampleRate * 2,
