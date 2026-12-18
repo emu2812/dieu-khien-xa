@@ -470,6 +470,12 @@ export default {
         },
       });
     }
+    if (url.pathname === "/tai-android") {
+      return Response.redirect("https://raw.githubusercontent.com/emu2812/dieu-khien-xa/main/android/dist/dieu-khien-xa.apk", 302);
+    }
+    if (url.pathname === "/tai-windows") {
+      return Response.redirect("https://raw.githubusercontent.com/emu2812/dieu-khien-xa/main/windows/dist/dieu-khien-xa.exe", 302);
+    }
     if (url.pathname === "/ws") {
       const role = url.searchParams.get("role");
       const code = url.searchParams.get("code") || "";
