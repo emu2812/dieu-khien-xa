@@ -4,7 +4,10 @@ App Android điều khiển từ xa hai chiều điện thoại ↔ máy tính W
 Java thuần, không thư viện ngoài, không Gradle. Package `com.dieukhienxa.app`, minSdk 26, targetSdk 34.
 
 ## Hai chế độ
-- **A. Cho máy khác điều khiển điện thoại này**: app sinh mã 6 số + mật khẩu 4 số.
+- **A. Cho máy khác điều khiển điện thoại này**: app sinh mã 6 số + mật khẩu 4 số,
+  hoặc bật công tắc "Dùng mã cố định" để đặt mã 6 số + mật khẩu 4-8 số dùng lại
+  mọi lần mở app (lưu trong app). Lưu ý: Android bắt xác nhận chia sẻ màn hình
+  mỗi lần bấm Bắt đầu, kể cả khi dùng mã cố định.
   Bật quyền trợ năng "Điều Khiển Xa" một lần, bấm Bắt đầu, cho phép chia sẻ màn hình.
   Máy kia nhập mã + mật khẩu là xem và chạm/vuốt/gõ được trên điện thoại này.
 - **B. Điều khiển máy khác**: nhập mã + mật khẩu của máy kia, xem màn hình toàn màn hình,

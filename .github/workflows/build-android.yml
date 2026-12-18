@@ -94,5 +94,6 @@ jobs:
             echo "APK unchanged, nothing to commit"
           else
             git commit -m "Build dieu-khien-xa.apk [skip ci]"
+            git pull --rebase origin main || true
             git push
           fi

@@ -54,6 +54,38 @@ var sendQueue = make(chan string, 64)
 // audioAvailable: kết quả dò WASAPI loopback lúc khởi động, điền vào info.
 var audioAvailable bool
 
+// Mã kết nối hiện tại (cố định hoặc ngẫu nhiên). Lệnh console đổi mã sẽ
+// đóng restartCh và cắt phiên WebSocket đang chạy để vòng lặp chính kết
+// nối lại ngay bằng mã mới.
+var (
+	credMu    sync.Mutex
+	curCode   string
+	curPass   string
+	curFixed  bool
+	restartCh = make(chan struct{})
+	activeWS  *wsConn
+)
+
+// snapshotCreds lấy mã hiện tại kèm kênh báo đổi mã của phiên sắp chạy.
+func snapshotCreds() (code, pass string, fixed bool, restart <-chan struct{}) {
+	credMu.Lock()
+	defer credMu.Unlock()
+	return curCode, curPass, curFixed, restartCh
+}
+
+// setCreds đổi mã kết nối và buộc phiên hiện tại kết nối lại bằng mã mới.
+func setCreds(code, pass string, fixed bool) {
+	credMu.Lock()
+	curCode, curPass, curFixed = code, pass, fixed
+	close(restartCh)
+	restartCh = make(chan struct{})
+	ws := activeWS
+	credMu.Unlock()
+	if ws != nil {
+		ws.conn.Close() // cắt phiên cũ để nối lại ngay bằng mã mới
+	}
+}
+
 func randomDigits(n int) string {
 	out := make([]byte, n)
 	for i := range out {
@@ -71,6 +103,17 @@ func main() {
 
 	code := randomDigits(6)
 	pass := randomDigits(4)
+	fixed := false
+	var fixedPath string
+	if cfg, err := loadFixedConfig(); err != nil {
+		fmt.Println("Cấu hình mã cố định lỗi:", err)
+		fmt.Println("Tạm dùng mã ngẫu nhiên. Gõ lệnh macodinh để đặt lại mã cố định.")
+	} else if cfg != nil {
+		code, pass, fixed, fixedPath = cfg.code, cfg.pass, true, cfg.path
+	}
+	credMu.Lock()
+	curCode, curPass, curFixed = code, pass, fixed
+	credMu.Unlock()
 	name, _ := os.Hostname()
 	if name == "" {
 		name = "May tinh Windows"
@@ -79,13 +122,20 @@ func main() {
 	fmt.Println("==============================================")
 	fmt.Println("  ĐIỀU KHIỂN XA — máy tính này đang chờ kết nối")
 	fmt.Println("==============================================")
+	if fixed {
+		fmt.Println("  Đang dùng mã cố định (dùng lại mọi lần mở).")
+		fmt.Printf("  Cấu hình lưu tại: %s\n", fixedPath)
+	} else {
+		fmt.Println("  Đang dùng mã ngẫu nhiên (đổi mỗi lần mở).")
+		fmt.Println("  Muốn mã cố định, gõ: macodinh <mã 6 số> <mật khẩu 4-8 số>")
+	}
 	fmt.Printf("  Mã kết nối: %s\n", code)
 	fmt.Printf("  Mật khẩu:   %s\n", pass)
 	fmt.Println("  Nhập mã và mật khẩu này trên điện thoại")
 	fmt.Println("  hoặc máy tính kia để điều khiển máy này.")
 	fmt.Println("  Gửi file sang máy kia: kéo file thả lên file")
 	fmt.Println("  chương trình này, hoặc gõ: gui <đường dẫn file>")
-	fmt.Println("  Nhấn Ctrl+C để dừng.")
+	fmt.Println("  Gõ help để xem mọi lệnh. Nhấn Ctrl+C để dừng.")
 	fmt.Println("----------------------------------------------")
 
 	// Dò âm thanh loopback một lần để báo đúng trong info.
@@ -114,28 +164,53 @@ func main() {
 		os.Exit(0)
 	}()
 
-	// Vòng lặp kết nối lại: giữ nguyên mã + mật khẩu suốt phiên chạy.
+	// Vòng lặp kết nối lại: giữ nguyên mã + mật khẩu, trừ khi người dùng
+	// đổi mã bằng lệnh console thì kết nối lại ngay bằng mã mới.
 	backoff := 2 * time.Second
 	for {
-		err := runSession(code, pass, name)
+		code, pass, _, restart := snapshotCreds()
+		err := runSession(code, pass, name, restart)
+		select {
+		case <-restart:
+			// Vừa đổi mã: nối lại ngay, không chờ backoff.
+			backoff = 2 * time.Second
+			continue
+		default:
+		}
 		if err != nil {
 			fmt.Printf("Mất kết nối (%v). Đang kết nối lại sau %s...\n", err, backoff)
 		}
-		time.Sleep(backoff)
+		select {
+		case <-restart:
+			backoff = 2 * time.Second
+			continue
+		case <-time.After(backoff):
+		}
 		if backoff < 30*time.Second {
 			backoff *= 2
 		}
 	}
 }
 
-// runSession chạy một phiên WebSocket tới khi rớt; trả lỗi để vòng ngoài nối lại.
-func runSession(code, pass, name string) error {
+// runSession chạy một phiên WebSocket tới khi rớt hoặc người dùng đổi mã
+// (restart đóng); trả lỗi để vòng ngoài nối lại.
+func runSession(code, pass, name string, restart <-chan struct{}) error {
 	path := fmt.Sprintf("/ws?role=host&code=%s&pass=%s", code, pass)
 	ws, err := dialWS(serverHost, path)
 	if err != nil {
 		return err
 	}
 	defer ws.conn.Close()
+	credMu.Lock()
+	activeWS = ws
+	credMu.Unlock()
+	defer func() {
+		credMu.Lock()
+		if activeWS == ws {
+			activeWS = nil
+		}
+		credMu.Unlock()
+	}()
 	fmt.Println("Đã kết nối máy chủ. Đang chờ kết nối...")
 
 	var peerOn atomic.Bool
@@ -330,6 +405,8 @@ func runSession(code, pass, name string) error {
 	defer ticker.Stop()
 	for {
 		select {
+		case <-restart:
+			return nil // đổi mã: vòng ngoài nối lại ngay bằng mã mới
 		case err := <-done:
 			return err
 		case <-ticker.C:
@@ -379,8 +456,31 @@ func frameHash(pix []byte) uint64 {
 	return h.Sum64()
 }
 
-// consoleCommands đọc lệnh gõ trong cửa sổ console:
-//   gui <đường dẫn file>   gửi file sang máy đang điều khiển
+// printHelp liệt kê mọi lệnh console.
+func printHelp() {
+	code, pass, fixed, _ := snapshotCreds()
+	kind := "ngẫu nhiên"
+	if fixed {
+		kind = "cố định"
+	}
+	fmt.Println("Các lệnh trong cửa sổ này:")
+	fmt.Println("  gui <đường dẫn file>              gửi file sang máy đang điều khiển")
+	fmt.Println("  macodinh <mã 6 số> <mật khẩu>     đặt mã cố định (mật khẩu 4-8 số),")
+	fmt.Println("                                    áp dụng ngay và mọi lần mở sau")
+	fmt.Println("  xoa-macodinh                      xóa mã cố định, quay về mã ngẫu nhiên")
+	fmt.Println("  tudong                            bật/tắt tự chạy khi đăng nhập Windows")
+	fmt.Println("  help                              xem danh sách lệnh này")
+	fmt.Printf("Mã hiện tại (%s): %s  Mật khẩu: %s\n", kind, code, pass)
+	if enabled, err := autostartEnabled(); err == nil {
+		if enabled {
+			fmt.Println("Tự chạy khi đăng nhập Windows: ĐANG BẬT")
+		} else {
+			fmt.Println("Tự chạy khi đăng nhập Windows: đang tắt")
+		}
+	}
+}
+
+// consoleCommands đọc lệnh gõ trong cửa sổ console. Gõ help để xem mọi lệnh.
 func consoleCommands() {
 	sc := bufio.NewScanner(os.Stdin)
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
@@ -390,22 +490,81 @@ func consoleCommands() {
 			continue
 		}
 		lower := strings.ToLower(line)
-		var path string
+		fields := strings.Fields(lower) // lệnh + mã/mật khẩu đều không phân biệt hoa thường
 		switch {
-		case strings.HasPrefix(lower, "gui "):
-			path = strings.TrimSpace(line[4:])
-		case strings.HasPrefix(lower, "send "):
-			path = strings.TrimSpace(line[5:])
+		case strings.HasPrefix(lower, "gui ") || strings.HasPrefix(lower, "send "):
+			// Đường dẫn file có thể chứa dấu cách nên cắt theo tiền tố,
+			// không tách theo khoảng trắng.
+			path := strings.TrimSpace(line[strings.Index(line, " ")+1:])
+			path = strings.Trim(path, "\"")
+			if path == "" {
+				fmt.Println("Thiếu đường dẫn file. Ví dụ: gui C:\\Users\\Ban\\Downloads\\tai-lieu.pdf")
+				continue
+			}
+			fmt.Printf("Đã xếp hàng gửi file: %s\n", path)
+			sendQueue <- path
+		case fields[0] == "macodinh":
+			if len(fields) != 3 {
+				fmt.Println("Cách dùng: macodinh <mã 6 số> <mật khẩu 4-8 số>")
+				fmt.Println("Ví dụ:     macodinh 123456 8888")
+				continue
+			}
+			code, pass := fields[1], fields[2]
+			if !validFixedCode(code) {
+				fmt.Println("Mã cố định phải gồm đúng 6 chữ số.")
+				continue
+			}
+			if !validFixedPass(pass) {
+				fmt.Println("Mật khẩu cố định phải gồm 4-8 chữ số.")
+				continue
+			}
+			path, err := saveFixedConfig(code, pass)
+			if err != nil {
+				fmt.Println("Không lưu được mã cố định:", err)
+				continue
+			}
+			fmt.Printf("Đã đặt mã cố định: mã %s, mật khẩu %s\n", code, pass)
+			fmt.Printf("Cấu hình lưu tại: %s\n", path)
+			fmt.Println("Đang kết nối lại bằng mã cố định. Máy kia đang kết nối (nếu có) sẽ bị ngắt và cần nhập mã mới.")
+			setCreds(code, pass, true)
+		case fields[0] == "xoa-macodinh":
+			removed, err := deleteFixedConfig()
+			if err != nil {
+				fmt.Println("Xóa cấu hình mã cố định lỗi:", err)
+				continue
+			}
+			if !removed {
+				fmt.Println("Chưa có mã cố định nào để xóa.")
+				continue
+			}
+			code, pass := randomDigits(6), randomDigits(4)
+			fmt.Println("Đã xóa mã cố định. Quay về mã ngẫu nhiên:")
+			fmt.Printf("  Mã kết nối: %s\n  Mật khẩu:   %s\n", code, pass)
+			fmt.Println("Đang kết nối lại bằng mã ngẫu nhiên mới.")
+			setCreds(code, pass, false)
+		case fields[0] == "tudong":
+			// tudong: đảo trạng thái. tudong bat / tudong tat: đặt thẳng.
+			var enabled bool
+			var err error
+			if len(fields) >= 2 && (fields[1] == "bat" || fields[1] == "tat") {
+				enabled = fields[1] == "bat"
+				err = setAutostart(enabled)
+			} else {
+				enabled, err = toggleAutostart()
+			}
+			if err != nil {
+				fmt.Println("Đổi tự chạy khi đăng nhập thất bại:", err)
+				continue
+			}
+			if enabled {
+				fmt.Println("Tự chạy khi đăng nhập Windows: ĐÃ BẬT. Máy mở lên là chương trình tự chờ kết nối (nên kèm mã cố định).")
+			} else {
+				fmt.Println("Tự chạy khi đăng nhập Windows: ĐÃ TẮT.")
+			}
+		case fields[0] == "help" || fields[0] == "?":
+			printHelp()
 		default:
-			fmt.Println("Lệnh chưa hiểu. Gõ: gui <đường dẫn file> để gửi file sang máy kia.")
-			continue
+			fmt.Println("Lệnh chưa hiểu. Gõ help để xem mọi lệnh.")
 		}
-		path = strings.Trim(path, "\"")
-		if path == "" {
-			fmt.Println("Thiếu đường dẫn file. Ví dụ: gui C:\\Users\\Ban\\Downloads\\tai-lieu.pdf")
-			continue
-		}
-		fmt.Printf("Đã xếp hàng gửi file: %s\n", path)
-		sendQueue <- path
 	}
 }

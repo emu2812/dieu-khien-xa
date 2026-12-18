@@ -8,7 +8,7 @@ Chương trình cho phép điện thoại Android (hoặc máy tính khác) xem 
 1. Chạy file `dieu-khien-xa.exe` (không cần cài đặt, Windows 10/11).
    Nếu Windows SmartScreen cảnh báo, bấm **More info → Run anyway**
    (file chưa có chữ ký số).
-2. Cửa sổ hiện **Mã kết nối** (6 số) và **Mật khẩu** (4 số).
+2. Cửa sổ hiện **Mã kết nối** (6 số) và **Mật khẩu** (4 số, hoặc 4-8 số nếu đã đặt mã cố định).
 3. Trên điện thoại/máy kia, mở Điều Khiển Xa, nhập mã + mật khẩu đó.
 4. Phía kia sẽ thấy màn hình máy này và điều khiển được chuột, phím,
    gõ tiếng Việt. Máy này in thông báo khi có người vào/ra.
@@ -29,10 +29,30 @@ Chương trình cho phép điện thoại Android (hoặc máy tính khác) xem 
   cửa sổ báo sẵn máy có phát được âm thanh hay không; không phát được
   thì chương trình vẫn chạy bình thường, chỉ thiếu tiếng.
 
-Mã và mật khẩu sinh mới mỗi lần mở chương trình; rớt mạng thì chương trình
-tự kết nối lại và giữ nguyên mã + mật khẩu trong phiên chạy đó.
-Chỉ đưa mã + mật khẩu cho người bạn tin tưởng: ai có đủ hai thứ này đều
-điều khiển được máy.
+## Mã cố định và tự chạy khi đăng nhập (giao thức v3)
+
+Mặc định mã + mật khẩu sinh mới mỗi lần mở. Muốn dùng một mã cố định
+cho máy này (kiểu UltraViewer), gõ trong cửa sổ chương trình:
+
+- `macodinh 123456 8888` — đặt mã cố định 6 số + mật khẩu 4-8 số.
+  Áp dụng ngay (chương trình tự kết nối lại bằng mã mới; máy kia đang
+  kết nối sẽ bị ngắt và cần nhập mã mới) và dùng lại mọi lần mở sau.
+  Cấu hình lưu trong file `dieu-khien-xa.ini` cạnh file exe; nếu thư mục
+  đó không ghi được thì lưu ở `%APPDATA%\DieuKhienXa\`. Lúc mở, cửa sổ
+  in rõ "Đang dùng mã cố định" kèm nơi lưu cấu hình.
+- `xoa-macodinh` — xóa mã cố định, quay về mã ngẫu nhiên ngay lập tức.
+- `tudong` — bật/tắt tự chạy khi đăng nhập Windows (ghi vào
+  `HKCU\...\Run`, không cần quyền quản trị). Cũng gõ được `tudong bat`
+  / `tudong tat`. Kết hợp mã cố định + tự chạy thì máy mở lên là sẵn
+  sàng chờ kết nối, không cần ai chạm vào.
+- `help` — liệt kê mọi lệnh console và trạng thái hiện tại.
+
+Lưu ý: mã cố định tiện nhưng ai biết mã + mật khẩu đều vào được bất cứ
+lúc nào máy đang mở chương trình. Đặt mật khẩu dài (8 số) và chỉ đưa
+cho người tin tưởng. Nhập sai mật khẩu 8 lần vẫn bị khóa 5 phút như cũ.
+
+Rớt mạng thì chương trình tự kết nối lại và giữ nguyên mã + mật khẩu
+(cố định hay ngẫu nhiên) trong phiên chạy đó.
 
 ## Tự build từ mã nguồn
 
@@ -62,3 +82,5 @@ GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o dist/dieu-khien
 - `filetransfer.go` — gửi/nhận file hai chiều (chunk 256KB, lưu Downloads).
 - `audio_windows.go` — thu âm thanh hệ thống bằng WASAPI loopback qua COM,
   downmix mono + resample 16kHz PCM16.
+- `config.go` — đọc/ghi/xóa cấu hình mã cố định (`dieu-khien-xa.ini`).
+- `autostart_windows.go` — bật/tắt tự chạy khi đăng nhập qua registry Run.

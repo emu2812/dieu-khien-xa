@@ -3,6 +3,7 @@ package com.dieukhienxa.app;
 import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.net.Uri;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
@@ -15,10 +16,12 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.text.InputType;
 import android.view.Gravity;
+import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -31,15 +34,24 @@ public class MainActivity extends Activity {
     private final SecureRandom random = new SecureRandom();
     private final Handler ui = new Handler(Looper.getMainLooper());
 
-    private TextView codeView, passView, hostStatus;
-    private Button startBtn, stopBtn, accessBtn, sendFileBtn;
-    private EditText codeInput, passInput;
+    private TextView codeView, passView, hostStatus, modeView;
+    private Button startBtn, stopBtn, accessBtn, sendFileBtn, newCodeBtn, saveFixedBtn;
+    private EditText codeInput, passInput, fixedCodeInput, fixedPassInput;
+    private Switch fixedSwitch;
+    private LinearLayout fixedBox;
     private String code, pass;
+    private boolean fixedMode;
+    private boolean suppressSwitchEvent;
+
+    private static final String PREFS = "dieukhienxa";
+    private static final String KEY_FIXED_ON = "fixed_on";
+    private static final String KEY_FIXED_CODE = "fixed_code";
+    private static final String KEY_FIXED_PASS = "fixed_pass";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        regenerateCodes();
+        loadCodes();
         buildUi();
         if (Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
@@ -52,6 +64,59 @@ public class MainActivity extends Activity {
     private void regenerateCodes() {
         code = String.format("%06d", random.nextInt(1000000));
         pass = String.format("%04d", random.nextInt(10000));
+    }
+
+    private SharedPreferences prefs() {
+        return getSharedPreferences(PREFS, MODE_PRIVATE);
+    }
+
+    private static boolean validFixedCode(String c) {
+        return c != null && c.matches("\\d{6}");
+    }
+
+    private static boolean validFixedPass(String p) {
+        return p != null && p.matches("\\d{4,8}");
+    }
+
+    // Mã cố định đã lưu thì dùng lại mọi lần mở app; chưa có thì mã ngẫu nhiên.
+    private void loadCodes() {
+        SharedPreferences sp = prefs();
+        String fc = sp.getString(KEY_FIXED_CODE, "");
+        String fp = sp.getString(KEY_FIXED_PASS, "");
+        fixedMode = sp.getBoolean(KEY_FIXED_ON, false)
+                && validFixedCode(fc) && validFixedPass(fp);
+        if (fixedMode) {
+            code = fc;
+            pass = fp;
+        } else {
+            regenerateCodes();
+        }
+    }
+
+    // Kiểm tra + lưu mã cố định từ ô nhập; đúng thì áp dụng ngay làm mã chờ kết nối.
+    private boolean applyFixedFromInputs() {
+        String fc = fixedCodeInput.getText().toString().trim();
+        String fp = fixedPassInput.getText().toString().trim();
+        if (!validFixedCode(fc)) {
+            toast("Mã cố định phải gồm đúng 6 chữ số");
+            fixedCodeInput.requestFocus();
+            return false;
+        }
+        if (!validFixedPass(fp)) {
+            toast("Mật khẩu cố định phải gồm 4 đến 8 chữ số");
+            fixedPassInput.requestFocus();
+            return false;
+        }
+        prefs().edit()
+                .putBoolean(KEY_FIXED_ON, true)
+                .putString(KEY_FIXED_CODE, fc)
+                .putString(KEY_FIXED_PASS, fp)
+                .apply();
+        fixedMode = true;
+        code = fc;
+        pass = fp;
+        refreshCodeViews();
+        return true;
     }
 
     private TextView label(String s, int sp, boolean bold) {
@@ -101,18 +166,94 @@ public class MainActivity extends Activity {
         passView.setGravity(Gravity.CENTER);
         passView.setLetterSpacing(0.15f);
         root.addView(passView, lp(4));
+
+        modeView = label("", 15, true);
+        modeView.setGravity(Gravity.CENTER);
+        root.addView(modeView, lp(8));
         refreshCodeViews();
 
-        Button newCodeBtn = button("Đổi mã mới");
+        fixedSwitch = new Switch(this);
+        fixedSwitch.setText("Dùng mã cố định");
+        fixedSwitch.setTextSize(16);
+        fixedSwitch.setChecked(fixedMode);
+        root.addView(fixedSwitch, lp(16));
+
+        fixedBox = new LinearLayout(this);
+        fixedBox.setOrientation(LinearLayout.VERTICAL);
+        fixedBox.setVisibility(fixedMode ? View.VISIBLE : View.GONE);
+        fixedCodeInput = new EditText(this);
+        fixedCodeInput.setHint("Mã cố định 6 số");
+        fixedCodeInput.setInputType(InputType.TYPE_CLASS_NUMBER);
+        fixedCodeInput.setTextSize(20);
+        fixedBox.addView(fixedCodeInput, lp(8));
+        fixedPassInput = new EditText(this);
+        fixedPassInput.setHint("Mật khẩu cố định 4-8 số");
+        fixedPassInput.setInputType(InputType.TYPE_CLASS_NUMBER);
+        fixedPassInput.setTextSize(20);
+        fixedBox.addView(fixedPassInput, lp(8));
+        saveFixedBtn = button("Lưu mã cố định");
+        saveFixedBtn.setOnClickListener(v -> {
+            if (HostService.running) {
+                toast("Hãy bấm Dừng trước khi đổi mã cố định");
+                return;
+            }
+            if (applyFixedFromInputs()) {
+                toast("Đã lưu mã cố định — mọi lần mở app đều dùng mã này");
+            }
+        });
+        fixedBox.addView(saveFixedBtn, lp(8));
+        root.addView(fixedBox);
+        if (fixedMode) {
+            fixedCodeInput.setText(code);
+            fixedPassInput.setText(pass);
+        }
+        fixedSwitch.setOnCheckedChangeListener((btn, checked) -> {
+            if (suppressSwitchEvent) return;
+            if (HostService.running) {
+                toast("Hãy bấm Dừng trước khi đổi chế độ mã");
+                suppressSwitchEvent = true;
+                fixedSwitch.setChecked(fixedMode);
+                suppressSwitchEvent = false;
+                return;
+            }
+            fixedBox.setVisibility(checked ? View.VISIBLE : View.GONE);
+            if (checked) {
+                // Chưa lưu thì vẫn dùng mã hiện tại; bấm Lưu mới áp dụng mã cố định.
+                if (fixedCodeInput.getText().toString().trim().isEmpty()) {
+                    fixedCodeInput.setText(code);
+                }
+                if (fixedPassInput.getText().toString().trim().isEmpty()) {
+                    fixedPassInput.setText(pass);
+                }
+                toast("Nhập mã cố định rồi bấm Lưu mã cố định");
+            } else {
+                prefs().edit().putBoolean(KEY_FIXED_ON, false).apply();
+                fixedMode = false;
+                regenerateCodes();
+                refreshCodeViews();
+                toast("Đã tắt mã cố định — dùng mã ngẫu nhiên");
+            }
+        });
+
+        root.addView(label("Lưu ý: Android bắt xác nhận chia sẻ màn hình mỗi lần "
+                + "bấm Bắt đầu, kể cả khi dùng mã cố định. App không tự phát "
+                + "màn hình sau khi khởi động lại điện thoại.", 13, false), lp(12));
+
+        newCodeBtn = button("Đổi mã mới");
         newCodeBtn.setOnClickListener(v -> {
             if (HostService.running) {
                 toast("Hãy bấm Dừng trước khi đổi mã");
+                return;
+            }
+            if (fixedMode) {
+                toast("Đang dùng mã cố định — tắt công tắc mã cố định để đổi mã ngẫu nhiên");
                 return;
             }
             regenerateCodes();
             refreshCodeViews();
         });
         root.addView(newCodeBtn, lp(16));
+        refreshCodeViews();
 
         accessBtn = button("1. Bật quyền trợ năng (để máy kia chạm/vuốt được)");
         accessBtn.setOnClickListener(v -> {
@@ -159,7 +300,7 @@ public class MainActivity extends Activity {
         root.addView(codeInput, lp(12));
 
         passInput = new EditText(this);
-        passInput.setHint("Mật khẩu 4 số");
+        passInput.setHint("Mật khẩu 4-8 số");
         passInput.setInputType(InputType.TYPE_CLASS_NUMBER);
         passInput.setTextSize(22);
         root.addView(passInput, lp(12));
@@ -168,8 +309,8 @@ public class MainActivity extends Activity {
         connectBtn.setOnClickListener(v -> {
             String c = codeInput.getText().toString().trim();
             String p = passInput.getText().toString().trim();
-            if (c.length() != 6 || p.length() != 4) {
-                toast("Mã phải đủ 6 số, mật khẩu đủ 4 số");
+            if (!validFixedCode(c) || !validFixedPass(p)) {
+                toast("Mã phải đủ 6 số, mật khẩu từ 4 đến 8 số");
                 return;
             }
             Intent i = new Intent(this, ViewerActivity.class);
@@ -185,9 +326,18 @@ public class MainActivity extends Activity {
     private void refreshCodeViews() {
         codeView.setText("Mã: " + code);
         passView.setText("Mật khẩu: " + pass);
+        if (modeView != null) {
+            modeView.setText(fixedMode
+                    ? "Đang dùng: MÃ CỐ ĐỊNH (giữ nguyên mọi lần mở app)"
+                    : "Đang dùng: mã ngẫu nhiên (đổi mỗi lần mở app)");
+        }
+        if (newCodeBtn != null) newCodeBtn.setEnabled(!fixedMode);
     }
 
     private void startHost() {
+        if (fixedSwitch != null && fixedSwitch.isChecked() && !applyFixedFromInputs()) {
+            return;
+        }
         // Optional: lets the other side hear this phone (API 29+).
         // Denied is fine — screen sharing still works without audio.
         if (Build.VERSION.SDK_INT >= 29

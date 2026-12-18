@@ -63,7 +63,7 @@ const PAGE = `<!DOCTYPE html>
       <div><label for="code">Mã kết nối (6 số)</label>
         <input id="code" type="tel" inputmode="numeric" maxlength="6" placeholder="000000" autocomplete="off"></div>
       <div><label for="pass">Mật khẩu (4 số)</label>
-        <input id="pass" type="tel" inputmode="numeric" maxlength="4" placeholder="0000" autocomplete="off"></div>
+        <input id="pass" type="tel" inputmode="numeric" maxlength="8" placeholder="0000" autocomplete="off"></div>
       <button id="btnConnect" class="primary">Kết nối</button>
       <button id="btnDisconnect" class="danger" disabled>Ngắt</button>
     </div>
@@ -123,6 +123,7 @@ const PAGE = `<!DOCTYPE html>
   var ws = null, connected = false, manualClose = false, reconnectTimer = null;
   var reconnectDelay = 1000, pingTimer = null, lastUrl = null, frames = 0, fpsTimer = null;
   var peerName = "";
+  try { $("code").value = localStorage.getItem("dkx_code") || ""; $("pass").value = localStorage.getItem("dkx_pass") || ""; } catch (e) {}
 
   function setStatus(text, cls) {
     $("statusText").textContent = text;
@@ -138,9 +139,10 @@ const PAGE = `<!DOCTYPE html>
   function connect() {
     var code = $("code").value.replace(/\\D/g, "");
     var pass = $("pass").value.replace(/\\D/g, "");
-    if (code.length !== 6 || pass.length !== 4) {
-      setStatus("Nhập đủ mã 6 số và mật khẩu 4 số.", "err"); return;
+    if (code.length !== 6 || pass.length < 4 || pass.length > 8) {
+      setStatus("Nhập đủ mã 6 số và mật khẩu 4-8 số.", "err"); return;
     }
+    try { localStorage.setItem("dkx_code", code); localStorage.setItem("dkx_pass", pass); } catch (e) {}
     manualClose = false;
     if (ws) { try { ws.close(); } catch (e) {} ws = null; }
     var proto = location.protocol === "https:" ? "wss:" : "ws:";
@@ -727,7 +729,7 @@ export default {
       const code = url.searchParams.get("code") || "";
       const pass = url.searchParams.get("pass") || "";
       if ((role !== "host" && role !== "viewer") ||
-          !/^\d{6}$/.test(code) || !/^\d{4}$/.test(pass)) {
+          !/^\d{6}$/.test(code) || !/^\d{4,8}$/.test(pass)) {
         return new Response("Tham số kết nối không hợp lệ", { status: 400 });
       }
       if (request.headers.get("Upgrade") !== "websocket") {

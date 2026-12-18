@@ -43,3 +43,10 @@ Text bổ sung:
 - {"t":"audio","on":true|false} viewer yêu cầu bật/tắt âm thanh từ host
 - info của host thêm "audio":true nếu phát được âm thanh
 Server relay binary cả hai chiều, chặn message >4MB.
+
+## Bổ sung v3: mã cố định (18/12/2026)
+- Host có thể đặt mã cố định 6 số + mật khẩu cố định 4-8 số, lưu trên máy, dùng lại mọi lần mở (thay mã ngẫu nhiên).
+- Server chấp nhận pass 4-8 chữ số. Khóa thử sai vẫn áp dụng.
+- Windows: lưu cấu hình cạnh exe, tùy chọn tự chạy khi đăng nhập Windows.
+- Android: lưu trong app; lưu ý Android bắt buộc xác nhận chia sẻ màn hình mỗi lần bắt đầu, không tự phát màn hình sau khởi động lại được.
+- Trang web: nhớ mã+mật khẩu đã nhập lần trước trên trình duyệt đó.
