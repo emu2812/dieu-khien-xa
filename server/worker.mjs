@@ -11,42 +11,45 @@ const PAGE = `<!DOCTYPE html>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
          background:#0f172a; color:#e2e8f0; }
-  header { padding:14px 16px 6px; text-align:center; }
-  h1 { margin:0; font-size:24px; letter-spacing:.5px; }
-  .sub { color:#94a3b8; font-size:13px; margin-top:4px; }
-  main { max-width:980px; margin:0 auto; padding:10px 12px 28px; }
-  .card { background:#1e293b; border:1px solid #334155; border-radius:14px; padding:14px; margin-bottom:12px; }
+  header { padding:6px 10px 2px; text-align:center; }
+  h1 { margin:0; font-size:18px; letter-spacing:.5px; display:inline; }
+  .sub { display:none; }
+  main { max-width:1100px; margin:0 auto; padding:4px 8px 12px; }
+  .card { background:#1e293b; border:1px solid #334155; border-radius:10px; padding:8px; margin-bottom:6px; }
   .row { display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end; }
-  label { display:block; font-size:13px; color:#94a3b8; margin-bottom:5px; }
+  label { display:block; font-size:11px; color:#94a3b8; margin-bottom:2px; }
   input[type=text], input[type=tel] { background:#0f172a; color:#f1f5f9; border:1px solid #475569;
-    border-radius:10px; padding:12px; font-size:20px; letter-spacing:3px; text-align:center; width:150px; }
+    border-radius:8px; padding:7px; font-size:18px; letter-spacing:3px; text-align:center; width:130px; }
   input#txt { width:100%; font-size:16px; letter-spacing:0; text-align:left; }
   button { background:#334155; color:#f1f5f9; border:1px solid #475569; border-radius:10px;
-    padding:11px 14px; font-size:15px; cursor:pointer; min-height:44px; }
+    padding:7px 10px; font-size:14px; cursor:pointer; min-height:36px; }
   button:active { background:#475569; }
-  button.primary { background:#2563eb; border-color:#2563eb; font-weight:600; padding:12px 22px; }
+  button.primary { background:#2563eb; border-color:#2563eb; font-weight:600; padding:8px 18px; }
   button.danger { background:#7f1d1d; border-color:#991b1b; }
   button:disabled { opacity:.45; cursor:default; }
-  #status { font-size:14px; margin-top:10px; min-height:20px; }
+  #status { font-size:13px; margin-top:5px; min-height:17px; }
   .dot { display:inline-block; width:10px; height:10px; border-radius:50%; background:#64748b;
     margin-right:7px; vertical-align:middle; }
   .dot.on { background:#22c55e; } .dot.wait { background:#eab308; } .dot.err { background:#ef4444; }
   #screenWrap { background:#020617; border:1px solid #334155; border-radius:14px; overflow:hidden;
-    display:flex; align-items:center; justify-content:center; min-height:220px; touch-action:none;
+    display:flex; align-items:center; justify-content:center; min-height:140px; touch-action:none; margin-bottom:6px;
     user-select:none; -webkit-user-select:none; position:relative; }
-  #screen { max-width:100%; max-height:72vh; display:none; pointer-events:none; }
-  #placeholder { color:#64748b; text-align:center; padding:44px 18px; font-size:15px; line-height:1.6; }
+  #screen { max-width:100%; max-height:78vh; display:none; pointer-events:none; }
+  #placeholder { color:#64748b; text-align:center; padding:20px 14px; font-size:14px; line-height:1.5; }
   #peerInfo { font-size:13px; color:#94a3b8; margin-top:8px; min-height:17px; }
   #roleInfo { font-size:15px; font-weight:600; margin-top:6px; min-height:20px; }
   #roleInfo.control { color:#22c55e; } #roleInfo.viewonly { color:#eab308; }
-  .btns { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
+  .btns { display:flex; gap:6px; flex-wrap:wrap; margin-top:6px; }
   .btns button { flex:1 1 auto; }
-  .keys button { padding:9px 10px; font-size:14px; min-height:40px; }
+  .keys button { padding:6px 8px; font-size:13px; min-height:32px; }
   .dl { display:flex; gap:10px; flex-wrap:wrap; }
   .dl a { flex:1 1 200px; text-align:center; background:#0f766e; color:#fff; text-decoration:none;
     border-radius:10px; padding:13px; font-weight:600; font-size:15px; }
   .hint { color:#94a3b8; font-size:13px; line-height:1.55; }
-  h2 { font-size:16px; margin:0 0 10px; }
+  h2 { font-size:14px; margin:0 0 6px; }
+  details.card > summary { cursor:pointer; font-size:14px; font-weight:600; list-style:none; }
+  details.card > summary::-webkit-details-marker { display:none; }
+  details.card > summary::after { content:" ▾"; color:#94a3b8; }
   .bar { height:10px; background:#0f172a; border:1px solid #475569; border-radius:6px;
     overflow:hidden; margin-top:8px; display:none; }
   .bar > div { height:100%; width:0%; background:#22c55e; transition:width .2s; }
@@ -100,8 +103,8 @@ const PAGE = `<!DOCTYPE html>
     <div class="hint" style="margin-top:10px">Mẹo: khi đã kết nối, gõ phím trên bàn phím máy này cũng gửi sang máy kia (trừ khi đang gõ trong ô nhập ở trên).</div>
   </div>
 
-  <div class="card">
-    <h2>Truyền file và âm thanh</h2>
+  <details class="card">
+    <summary>Truyền file và âm thanh</summary>
     <div class="btns">
       <button id="btnPickFile">📁 Chọn file gửi sang máy kia</button>
       <button id="btnBrowse">🗂 Duyệt file máy kia</button>
@@ -113,10 +116,10 @@ const PAGE = `<!DOCTYPE html>
     <div class="bar" id="fileBarWrap"><div id="fileBar"></div></div>
     <div id="fileBrowser"></div>
     <div id="fileStatus">Kéo-thả file vào trang này cũng gửi được (tối đa 200MB). File máy kia gửi sang sẽ tự tải xuống máy này.</div>
-  </div>
+  </details>
 
-  <div class="card">
-    <h2>Danh bạ thiết bị</h2>
+  <details class="card">
+    <summary>Danh bạ thiết bị</summary>
     <div class="btns" id="deviceList"></div>
     <div class="row" style="margin-top:10px">
       <div style="flex:1 1 180px"><label for="devName">Tên máy để lưu</label>
@@ -124,10 +127,10 @@ const PAGE = `<!DOCTYPE html>
       <button id="btnSaveDev">Lưu máy hiện tại</button>
     </div>
     <div class="hint" style="margin-top:8px">Danh bạ chỉ lưu trên trình duyệt này. Bấm tên máy là điền mã và kết nối ngay.</div>
-  </div>
+  </details>
 
-  <div class="card">
-    <h2>Điều khiển nâng cao</h2>
+  <details class="card">
+    <summary>Điều khiển nâng cao</summary>
     <div class="btns">
       <button id="btnFullscreen">⛶ Toàn màn hình</button>
       <button id="btnShot">📷 Chụp màn hình máy kia</button>
@@ -158,10 +161,10 @@ const PAGE = `<!DOCTYPE html>
         <input id="chatTxt" type="text" placeholder="Nhập tin nhắn rồi bấm Gửi" autocomplete="off"></div>
       <button id="btnChat" class="primary">Gửi tin</button>
     </div>
-  </div>
+  </details>
 
-  <div class="card" id="hostCard">
-    <h2>Chia sẻ màn hình máy này (macOS / Linux / Windows, không cần cài app)</h2>
+  <details class="card" id="hostCard">
+    <summary>Chia sẻ màn hình máy này (macOS / Linux / Windows, không cần cài app)</summary>
     <div class="hint">Máy macOS, Linux hoặc Windows mở trang này bằng Chrome/Edge, bấm nút dưới, chọn màn hình/cửa sổ muốn chia sẻ. Trang sẽ hiện mã 6 số và mật khẩu; phía kia nhập mã ở trên (hoặc mở link mời) để xem màn hình, gửi file, nhắn tin và chỉ điểm bằng con trỏ. Trình duyệt không cho điều khiển chuột/phím thật của máy này, nên đây là chế độ xem và hướng dẫn; muốn điều khiển thật trên Windows/Android thì dùng app tải ở dưới. iPhone/iPad: Safari không cho chia sẻ màn hình qua web, chỉ xem và điều khiển máy khác được.</div>
     <div class="row" style="margin-top:10px">
       <button id="btnHostStart" class="primary">🖥 Chia sẻ màn hình máy này</button>
@@ -185,17 +188,17 @@ const PAGE = `<!DOCTYPE html>
         <input id="hostChatTxt" type="text" placeholder="Nhập tin nhắn rồi bấm Gửi" autocomplete="off" style="width:100%;font-size:16px;letter-spacing:0;text-align:left"></div>
       <button id="btnHostChat" class="primary" disabled>Gửi tin</button>
     </div>
-  </div>
+  </details>
 
-  <div class="card">
-    <h2>Tải app cho máy cần điều khiển</h2>
+  <details class="card">
+    <summary>Tải app cho máy cần điều khiển</summary>
     <div class="dl">
       <a href="/tai-android">Tải app Android (APK)</a>
       <a href="/tai-windows">Tải app Windows (EXE)</a>
     </div>
     <div class="hint" id="versionInfo" style="margin-top:10px">Đang kiểm tra phiên bản mới nhất…</div>
     <div class="hint" style="margin-top:6px">Cài app trên điện thoại hoặc máy tính cần điều khiển, mở chế độ chờ kết nối để lấy mã 6 số và mật khẩu 4 số, rồi nhập ở trên. Trang web này dùng để điều khiển; app cài trên máy kia mới là phía được điều khiển thật. Máy macOS/Linux không có app riêng thì dùng mục Chia sẻ màn hình máy này ở trên (xem và hướng dẫn, không điều khiển chuột/phím thật).</div>
-  </div>
+  </details>
 </main>
 <script>
 (function () {
