@@ -11,6 +11,11 @@ Java thuần, không thư viện ngoài, không Gradle. Package `com.dieukhienxa
   chạm = tap, vuốt = swipe, giữ-kéo = down/move/up, có thanh nút Back/Home/Gần đây/
   chuột phải/cuộn, ô gửi chữ, Enter, xóa lùi. Tự kết nối lại khi rớt mạng.
 
+- **Truyền file hai chiều** (giao thức v2): nút "Gửi file" ở cả hai chế độ, chọn file
+  qua bộ chọn hệ thống, hiện tiến trình %, file nhận lưu vào thư mục Downloads.
+- **Âm thanh**: máy được điều khiển phát tiếng (Android 10+, cần quyền ghi âm khi bật
+  chia sẻ; từ chối vẫn xem/điều khiển được), máy điều khiển bấm "Bật tiếng" để nghe.
+
 Giao thức: xem `../PROTOCOL.md`. Máy chủ: wss://dieu-khien-xa.nguyenhailinh140101.workers.dev
 
 ## Build

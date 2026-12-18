@@ -45,6 +45,11 @@ const PAGE = `<!DOCTYPE html>
     border-radius:10px; padding:13px; font-weight:600; font-size:15px; }
   .hint { color:#94a3b8; font-size:13px; line-height:1.55; }
   h2 { font-size:16px; margin:0 0 10px; }
+  .bar { height:10px; background:#0f172a; border:1px solid #475569; border-radius:6px;
+    overflow:hidden; margin-top:8px; display:none; }
+  .bar > div { height:100%; width:0%; background:#22c55e; transition:width .2s; }
+  #fileStatus { font-size:14px; margin-top:8px; min-height:20px; line-height:1.5; }
+  body.dragover #screenWrap { outline:3px dashed #22c55e; outline-offset:-3px; }
 </style>
 </head>
 <body>
@@ -93,6 +98,17 @@ const PAGE = `<!DOCTYPE html>
   </div>
 
   <div class="card">
+    <h2>Truyền file và âm thanh</h2>
+    <div class="btns">
+      <button id="btnPickFile">📁 Chọn file gửi sang máy kia</button>
+      <button id="btnAudio">🔇 Bật tiếng máy kia</button>
+    </div>
+    <input id="fileInput" type="file" style="display:none">
+    <div class="bar" id="fileBarWrap"><div id="fileBar"></div></div>
+    <div id="fileStatus">Kéo-thả file vào trang này cũng gửi được (tối đa 200MB). File máy kia gửi sang sẽ tự tải xuống máy này.</div>
+  </div>
+
+  <div class="card">
     <h2>Tải app cho máy cần điều khiển</h2>
     <div class="dl">
       <a href="/tai-android">Tải app Android (APK)</a>
@@ -131,11 +147,12 @@ const PAGE = `<!DOCTYPE html>
     var url = proto + "//" + location.host + "/ws?role=viewer&code=" + code + "&pass=" + pass;
     setStatus("Đang kết nối tới máy " + code + "…", "wait");
     ws = new WebSocket(url);
-    ws.binaryType = "blob";
+    ws.binaryType = "arraybuffer";
     ws.onopen = function () {
       connected = true; reconnectDelay = 1000;
       $("btnConnect").disabled = true; $("btnDisconnect").disabled = false;
       setStatus("Đã vào phòng, đang chờ máy kia gửi hình…", "wait");
+      if (audioOn) send({ t: "audio", on: true });
       clearInterval(pingTimer);
       pingTimer = setInterval(function () { send({ t: "ping" }); }, 20000);
       clearInterval(fpsTimer); frames = 0;
@@ -146,8 +163,15 @@ const PAGE = `<!DOCTYPE html>
     };
     ws.onmessage = function (ev) {
       if (typeof ev.data !== "string") {
+        var buf = new Uint8Array(ev.data);
+        if (!buf.length) return;
+        var kind = buf[0];
+        if (kind === 0x02) { onFileChunk(buf); return; }
+        if (kind === 0x03) { onAudioChunk(buf); return; }
+        // 0x01 + JPEG (v2); 0xFF = JPEG không tiền tố (host cũ), vẫn hiển thị.
+        var jpg = kind === 0x01 ? buf.subarray(1) : buf;
         frames++;
-        var url2 = URL.createObjectURL(ev.data);
+        var url2 = URL.createObjectURL(new Blob([jpg], { type: "image/jpeg" }));
         var img = $("screen");
         img.onload = function () { if (lastUrl) URL.revokeObjectURL(lastUrl); lastUrl = url2; };
         img.src = url2;
@@ -161,6 +185,16 @@ const PAGE = `<!DOCTYPE html>
         peerName = (m.name || "Máy kia") + (m.kind === "phone" ? " (điện thoại)" : m.kind === "pc" ? " (máy tính)" : "")
           + (m.w && m.h ? " · " + m.w + "×" + m.h : "");
         $("peerInfo").textContent = peerName;
+        peerAudio = !!m.audio;
+        updateAudioBtn();
+      } else if (m.t === "file-begin") {
+        onFileBegin(m);
+      } else if (m.t === "file-end") {
+        onFileEnd(m);
+      } else if (m.t === "file-cancel") {
+        onFileCancel(m);
+      } else if (m.t === "file-done") {
+        onFileDone(m);
       } else if (m.t === "peer") {
         if (m.on) setStatus("Máy kia đã vào, đang chờ hình…", "wait");
         else setStatus("Máy kia đã ngắt kết nối. Vẫn giữ phòng, chờ máy kia vào lại…", "wait");
@@ -320,6 +354,206 @@ const PAGE = `<!DOCTYPE html>
       send({ t: "text", s: e.key });
     }
   });
+
+  // ---- Truyền file hai chiều (v2) ----
+  var MAX_FILE = 200 * 1024 * 1024, CHUNK = 256 * 1024;
+  var recvFiles = {};   // id -> {name,size,chunks,received}
+  var sendQueue = [], sending = null;  // sending = {id,name,size,sent,resolve}
+  function fmtBytes(n) {
+    if (n < 1024) return n + " B";
+    if (n < 1048576) return (n / 1024).toFixed(1) + " KB";
+    if (n < 1073741824) return (n / 1048576).toFixed(1) + " MB";
+    return (n / 1073741824).toFixed(2) + " GB";
+  }
+  function fileProgress(text, frac) {
+    $("fileStatus").textContent = text;
+    var w = $("fileBarWrap");
+    if (frac === null || frac === undefined) { w.style.display = "none"; return; }
+    w.style.display = "block";
+    $("fileBar").style.width = Math.round(Math.max(0, Math.min(1, frac)) * 100) + "%";
+  }
+  function newFileId() {
+    var chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789", id = "";
+    for (var i = 0; i < 8; i++) id += chars[Math.floor(Math.random() * chars.length)];
+    return id;
+  }
+  function onFileBegin(m) {
+    var r = recvFiles[m.id] || { chunks: [], received: 0 };
+    r.name = String(m.name || "file"); r.size = m.size || 0;
+    recvFiles[m.id] = r;
+    fileProgress("Đang nhận " + r.name + " (" + fmtBytes(r.size) + ")… 0%",
+      r.size ? r.received / r.size : 0);
+  }
+  function onFileChunk(buf) {
+    if (buf.length < 9) return;
+    var id = "";
+    for (var i = 1; i < 9; i++) id += String.fromCharCode(buf[i]);
+    var r = recvFiles[id];
+    if (!r) { r = recvFiles[id] = { name: "file", size: 0, chunks: [], received: 0 }; }
+    var data = buf.slice(9);
+    r.chunks.push(data); r.received += data.length;
+    if (r.size) fileProgress("Đang nhận " + r.name + "… " +
+      Math.floor(r.received / r.size * 100) + "% (" + fmtBytes(r.received) +
+      " / " + fmtBytes(r.size) + ")", r.received / r.size);
+  }
+  function onFileEnd(m) {
+    var r = recvFiles[m.id];
+    delete recvFiles[m.id];
+    if (!r) { send({ t: "file-done", id: m.id, ok: false }); return; }
+    if (r.size && r.received !== r.size) {
+      fileProgress("Nhận " + r.name + " bị thiếu dữ liệu (" + fmtBytes(r.received) +
+        " / " + fmtBytes(r.size) + "), đã hủy.", null);
+      send({ t: "file-done", id: m.id, ok: false });
+      return;
+    }
+    var blob = new Blob(r.chunks);
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = r.name.replace(/[\\/:*?"<>|]/g, "_") || "file";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 60000);
+    fileProgress("Đã nhận xong " + r.name + " (" + fmtBytes(r.received) +
+      "), file đã tải xuống máy này.", 1);
+    send({ t: "file-done", id: m.id, ok: true });
+  }
+  function onFileCancel(m) {
+    var r = recvFiles[m.id];
+    delete recvFiles[m.id];
+    if (sending && sending.id === m.id) {
+      var s2 = sending; sending = null;
+      fileProgress("Máy kia đã hủy nhận " + s2.name + ".", null);
+      if (s2.resolve) s2.resolve(false);
+      pumpSendQueue();
+    } else if (r) {
+      fileProgress("Máy kia đã hủy gửi " + (r.name || "file") + ".", null);
+    }
+  }
+  function onFileDone(m) {
+    if (sending && sending.id === m.id) {
+      var s2 = sending; sending = null;
+      fileProgress(m.ok ? "Đã gửi xong " + s2.name + " (" + fmtBytes(s2.size) + ")."
+        : "Máy kia báo nhận " + s2.name + " không trọn vẹn.", m.ok ? 1 : null);
+      if (s2.resolve) s2.resolve(!!m.ok);
+      pumpSendQueue();
+    }
+  }
+  function queueSendFile(file) {
+    if (!connected) { fileProgress("Chưa kết nối, chưa gửi được file.", null); return; }
+    if (file.size > MAX_FILE) {
+      fileProgress("File " + file.name + " nặng " + fmtBytes(file.size) +
+        ", vượt giới hạn 200MB nên không gửi được.", null);
+      return;
+    }
+    sendQueue.push(file);
+    pumpSendQueue();
+  }
+  function pumpSendQueue() {
+    if (sending || !sendQueue.length) return;
+    sendFileNow(sendQueue.shift());
+  }
+  function sendFileNow(file) {
+    var id = newFileId();
+    sending = { id: id, name: file.name, size: file.size, sent: 0, resolve: null };
+    if (!send({ t: "file-begin", id: id, name: file.name, size: file.size })) {
+      sending = null; fileProgress("Chưa kết nối, chưa gửi được file.", null); return;
+    }
+    fileProgress("Đang gửi " + file.name + " (" + fmtBytes(file.size) + ")… 0%", 0);
+    var offset = 0;
+    function step() {
+      if (!sending || sending.id !== id) return;  // đã bị hủy
+      if (!ws || ws.readyState !== 1) {
+        sending = null;
+        fileProgress("Mất kết nối giữa lúc gửi " + file.name + ".", null);
+        return;
+      }
+      if (offset >= file.size) {
+        send({ t: "file-end", id: id });
+        fileProgress("Đã gửi hết " + file.name + ", đang chờ máy kia xác nhận…", 1);
+        return;
+      }
+      if (ws.bufferedAmount > 4 * 1024 * 1024) { setTimeout(step, 60); return; }
+      var slice = file.slice(offset, offset + CHUNK);
+      slice.arrayBuffer().then(function (ab) {
+        if (!sending || sending.id !== id) return;
+        var msg = new Uint8Array(9 + ab.byteLength);
+        msg[0] = 0x02;
+        for (var i = 0; i < 8; i++) msg[1 + i] = id.charCodeAt(i);
+        msg.set(new Uint8Array(ab), 9);
+        ws.send(msg.buffer);
+        offset += ab.byteLength;
+        sending.sent = offset;
+        fileProgress("Đang gửi " + file.name + "… " +
+          Math.floor(offset / file.size * 100) + "% (" + fmtBytes(offset) +
+          " / " + fmtBytes(file.size) + ")", offset / file.size);
+        step();
+      }, function () {
+        sending = null;
+        fileProgress("Không đọc được file " + file.name + " trên máy này.", null);
+        pumpSendQueue();
+      });
+    }
+    step();
+  }
+  $("btnPickFile").addEventListener("click", function () { $("fileInput").click(); });
+  $("fileInput").addEventListener("change", function () {
+    for (var i = 0; i < this.files.length; i++) queueSendFile(this.files[i]);
+    this.value = "";
+  });
+  ["dragenter", "dragover"].forEach(function (ev) {
+    document.addEventListener(ev, function (e) {
+      e.preventDefault(); document.body.classList.add("dragover");
+    });
+  });
+  ["dragleave", "drop"].forEach(function (ev) {
+    document.addEventListener(ev, function (e) {
+      e.preventDefault(); document.body.classList.remove("dragover");
+    });
+  });
+  document.addEventListener("drop", function (e) {
+    var files = (e.dataTransfer && e.dataTransfer.files) || [];
+    for (var i = 0; i < files.length; i++) queueSendFile(files[i]);
+  });
+
+  // ---- Âm thanh máy host (PCM16LE mono 16kHz, v2) ----
+  var audioOn = false, peerAudio = false, audioCtx = null, audioNext = 0;
+  function updateAudioBtn() {
+    $("btnAudio").textContent = audioOn ? "🔊 Tắt tiếng máy kia" : "🔇 Bật tiếng máy kia";
+  }
+  $("btnAudio").addEventListener("click", function () {
+    if (!connected) { fileProgress("Chưa kết nối, chưa bật được tiếng.", null); return; }
+    audioOn = !audioOn;
+    if (audioOn) {
+      // AudioContext chỉ tạo/tiếp tục sau thao tác người dùng.
+      if (!audioCtx) {
+        var AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) { audioOn = false; fileProgress("Trình duyệt này không hỗ trợ phát âm thanh.", null); return; }
+        audioCtx = new AC();
+      }
+      if (audioCtx.state === "suspended") audioCtx.resume();
+      audioNext = 0;
+      if (!peerAudio) fileProgress("Đã yêu cầu bật tiếng. Nếu máy kia không phát được âm thanh sẽ không nghe thấy gì.", null);
+    }
+    send({ t: "audio", on: audioOn });
+    updateAudioBtn();
+  });
+  function onAudioChunk(buf) {
+    if (!audioOn || !audioCtx) return;
+    var pcm = buf.subarray(1);
+    var n = Math.floor(pcm.length / 2);
+    if (!n) return;
+    var view = new DataView(pcm.buffer, pcm.byteOffset, n * 2);
+    var audioBuf = audioCtx.createBuffer(1, n, 16000);
+    var ch = audioBuf.getChannelData(0);
+    for (var i = 0; i < n; i++) ch[i] = view.getInt16(i * 2, true) / 32768;
+    var src = audioCtx.createBufferSource();
+    src.buffer = audioBuf;
+    src.connect(audioCtx.destination);
+    var now = audioCtx.currentTime;
+    // Đệm ~80ms chống giật; nếu trễ dồn quá 0,5 giây thì bỏ qua cho kịp thời gian thực.
+    if (audioNext < now + 0.02 || audioNext > now + 0.5) audioNext = now + 0.08;
+    src.start(audioNext);
+    audioNext += audioBuf.duration;
+  }
 })();
 </script>
 </body>
@@ -442,11 +676,13 @@ export class RelayRoom {
       return;
     }
 
-    // Binary = khung JPEG, chỉ host -> viewer. Không lưu lại.
-    if (role !== "host") return;
+    // Binary v2 relay cả hai chiều: 0x01 JPEG + 0x03 âm thanh (host->viewer),
+    // 0x02 chunk file (hai chiều). Server không phân loại, chỉ chặn >4MB,
+    // không lưu lại.
     const size = message.byteLength || message.length || 0;
     if (size > 4 * 1024 * 1024) return;
-    for (const peer of this.sockets("viewer")) {
+    const target = role === "viewer" ? "host" : "viewer";
+    for (const peer of this.sockets(target)) {
       try { peer.send(message); } catch (e) {}
     }
   }

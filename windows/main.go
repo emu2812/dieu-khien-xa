@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/rand"
 	"encoding/json"
@@ -13,6 +14,8 @@ import (
 	"math/big"
 	"os"
 	"os/signal"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -36,9 +39,20 @@ type controlMsg struct {
 	B  string  `json:"b"`
 	K  string  `json:"k"`
 	S  string  `json:"s"`
-	On bool    `json:"on"`
-	M  string  `json:"m"`
+	On   bool   `json:"on"`
+	M    string `json:"m"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Size int64  `json:"size"`
+	OK   bool   `json:"ok"`
 }
+
+// sendQueue chứa đường dẫn file chờ gửi sang viewer (kéo thả lên exe
+// hoặc gõ lệnh "gui <đường dẫn>" trong console).
+var sendQueue = make(chan string, 64)
+
+// audioAvailable: kết quả dò WASAPI loopback lúc khởi động, điền vào info.
+var audioAvailable bool
 
 func randomDigits(n int) string {
 	out := make([]byte, n)
@@ -69,8 +83,28 @@ func main() {
 	fmt.Printf("  Mật khẩu:   %s\n", pass)
 	fmt.Println("  Nhập mã và mật khẩu này trên điện thoại")
 	fmt.Println("  hoặc máy tính kia để điều khiển máy này.")
+	fmt.Println("  Gửi file sang máy kia: kéo file thả lên file")
+	fmt.Println("  chương trình này, hoặc gõ: gui <đường dẫn file>")
 	fmt.Println("  Nhấn Ctrl+C để dừng.")
 	fmt.Println("----------------------------------------------")
+
+	// Dò âm thanh loopback một lần để báo đúng trong info.
+	var audioMsg string
+	audioAvailable, audioMsg = probeAudio()
+	if audioAvailable {
+		fmt.Printf("Âm thanh máy tính: sẵn sàng phát sang máy kia (%s).\n", audioMsg)
+	} else {
+		fmt.Printf("Âm thanh máy tính: không phát được (%s). Chương trình vẫn chạy bình thường.\n", audioMsg)
+	}
+	fmt.Println("----------------------------------------------")
+
+	// File kéo thả lên exe đến qua tham số dòng lệnh: xếp hàng gửi
+	// ngay khi có viewer kết nối.
+	for _, arg := range os.Args[1:] {
+		fmt.Printf("Đã xếp hàng gửi file: %s\n", arg)
+		sendQueue <- arg
+	}
+	go consoleCommands()
 
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt)
@@ -106,6 +140,90 @@ func runSession(code, pass, name string) error {
 
 	var peerOn atomic.Bool
 	done := make(chan error, 1)
+	sessDone := make(chan struct{})
+	defer close(sessDone)
+
+	receiver := newFileReceiver()
+	defer receiver.cleanupAll()
+	var doneChans sync.Map // id file đang gửi -> chan bool chờ file-done
+
+	// Điều khiển luồng âm thanh loopback theo yêu cầu của viewer.
+	var audioMu sync.Mutex
+	var audioStop chan struct{}
+	stopAudio := func() {
+		audioMu.Lock()
+		defer audioMu.Unlock()
+		if audioStop != nil {
+			close(audioStop)
+			audioStop = nil
+		}
+	}
+	defer stopAudio()
+	startAudio := func() {
+		audioMu.Lock()
+		defer audioMu.Unlock()
+		if audioStop != nil {
+			return
+		}
+		if !audioAvailable {
+			fmt.Println("Máy kia yêu cầu âm thanh nhưng máy này không phát được âm thanh.")
+			return
+		}
+		stop := make(chan struct{})
+		audioStop = stop
+		go func() {
+			err := streamAudio(stop, func(pcm []byte) error {
+				payload := make([]byte, 1+len(pcm))
+				payload[0] = 0x03
+				copy(payload[1:], pcm)
+				return ws.writeBinary(payload)
+			})
+			audioMu.Lock()
+			if audioStop == stop {
+				audioStop = nil
+			}
+			audioMu.Unlock()
+			if err != nil {
+				fmt.Println("Luồng âm thanh dừng:", err)
+			}
+		}()
+	}
+
+	// Luồng gửi file xếp hàng (kéo thả / lệnh gui) khi có viewer.
+	go func() {
+		for {
+			var path string
+			select {
+			case <-sessDone:
+				return
+			case path = <-sendQueue:
+			}
+			// Chờ viewer vào; phiên rớt thì trả file về hàng đợi.
+			for !peerOn.Load() {
+				select {
+				case <-sessDone:
+					select {
+					case sendQueue <- path:
+					default:
+					}
+					return
+				case <-time.After(200 * time.Millisecond):
+				}
+			}
+			if _, err := os.Stat(path); err != nil {
+				fmt.Printf("Không gửi được file %s: %v\n", path, err)
+				continue
+			}
+			if err := sendFileToViewer(ws, path, &doneChans); err != nil {
+				fmt.Println("Gửi file lỗi:", err)
+				select {
+				case sendQueue <- path:
+				default:
+				}
+				return // phiên coi như đã rớt, để phiên mới gửi lại
+			}
+		}
+	}()
 
 	// Luồng nhận lệnh điều khiển.
 	go func() {
@@ -114,6 +232,13 @@ func runSession(code, pass, name string) error {
 			if err != nil {
 				done <- err
 				return
+			}
+			if msg.opcode == opBinary {
+				// Binary v2: byte đầu phân loại. Host chỉ nhận chunk file 0x02.
+				if len(msg.payload) > 0 && msg.payload[0] == 0x02 {
+					receiver.chunk(msg.payload)
+				}
+				continue
 			}
 			if msg.opcode != opText {
 				continue
@@ -130,10 +255,12 @@ func runSession(code, pass, name string) error {
 					w, h := screenSize()
 					info, _ := json.Marshal(map[string]any{
 						"t": "info", "w": w, "h": h, "name": name, "kind": "pc",
+						"audio": audioAvailable,
 					})
 					_ = ws.writeText(string(info))
 				} else {
 					peerOn.Store(false)
+					stopAudio()
 					fmt.Println("Người điều khiển đã ngắt kết nối. Đang chờ kết nối...")
 				}
 			case "err":
@@ -156,6 +283,30 @@ func runSession(code, pass, name string) error {
 				doKey(cm.K)
 			case "text":
 				doText(cm.S)
+			case "file-begin":
+				receiver.begin(cm.ID, cm.Name, cm.Size)
+			case "file-end":
+				_, ok := receiver.end(cm.ID)
+				doneMsg, _ := json.Marshal(map[string]any{
+					"t": "file-done", "id": cm.ID, "ok": ok,
+				})
+				_ = ws.writeText(string(doneMsg))
+			case "file-cancel":
+				receiver.cancel(cm.ID)
+			case "file-done":
+				if ch, found := doneChans.Load(cm.ID); found {
+					select {
+					case ch.(chan bool) <- cm.OK:
+					default:
+					}
+				}
+			case "audio":
+				if cm.On {
+					startAudio()
+				} else {
+					stopAudio()
+					fmt.Println("Máy kia đã tắt âm thanh.")
+				}
 			}
 		}
 	}()
@@ -199,7 +350,10 @@ func runSession(code, pass, name string) error {
 			if err := jpeg.Encode(&buf, small, &jpeg.Options{Quality: jpegQuality}); err != nil {
 				continue
 			}
-			if err := ws.writeBinary(buf.Bytes()); err != nil {
+			payload := make([]byte, 1+buf.Len())
+			payload[0] = 0x01 // khung hình JPEG theo giao thức v2
+			copy(payload[1:], buf.Bytes())
+			if err := ws.writeBinary(payload); err != nil {
 				return err
 			}
 			lastHash = h
@@ -223,4 +377,35 @@ func frameHash(pix []byte) uint64 {
 		h.Write(sample[:])
 	}
 	return h.Sum64()
+}
+
+// consoleCommands đọc lệnh gõ trong cửa sổ console:
+//   gui <đường dẫn file>   gửi file sang máy đang điều khiển
+func consoleCommands() {
+	sc := bufio.NewScanner(os.Stdin)
+	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		lower := strings.ToLower(line)
+		var path string
+		switch {
+		case strings.HasPrefix(lower, "gui "):
+			path = strings.TrimSpace(line[4:])
+		case strings.HasPrefix(lower, "send "):
+			path = strings.TrimSpace(line[5:])
+		default:
+			fmt.Println("Lệnh chưa hiểu. Gõ: gui <đường dẫn file> để gửi file sang máy kia.")
+			continue
+		}
+		path = strings.Trim(path, "\"")
+		if path == "" {
+			fmt.Println("Thiếu đường dẫn file. Ví dụ: gui C:\\Users\\Ban\\Downloads\\tai-lieu.pdf")
+			continue
+		}
+		fmt.Printf("Đã xếp hàng gửi file: %s\n", path)
+		sendQueue <- path
+	}
 }

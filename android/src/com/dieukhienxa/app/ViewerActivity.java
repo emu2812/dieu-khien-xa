@@ -1,6 +1,12 @@
 package com.dieukhienxa.app;
 
 import android.app.Activity;
+import android.content.Intent;
+import android.media.AudioAttributes;
+import android.media.AudioFormat;
+import android.media.AudioManager;
+import android.media.AudioTrack;
+import android.net.Uri;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
@@ -20,6 +26,8 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.util.Locale;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -36,8 +44,18 @@ public class ViewerActivity extends Activity {
     private volatile boolean peerOn;
     private volatile int remoteW = 0, remoteH = 0;
 
+    private static final int REQ_FILE = 2001;
+
     private ImageView screen;
     private TextView statusView;
+    private TextView fileStatusView;
+    private Button audioBtn;
+    private FileTransfer fileTransfer;
+    private volatile boolean remoteAudio;
+    private volatile boolean audioOn;
+    private AudioTrack audioTrack;
+    private Thread audioThread;
+    private final BlockingQueue<byte[]> audioQueue = new ArrayBlockingQueue<>(12);
     private EditText textInput;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final AtomicBoolean decoding = new AtomicBoolean(false);
@@ -60,6 +78,20 @@ public class ViewerActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         code = getIntent().getStringExtra("code");
         pass = getIntent().getStringExtra("pass");
+        fileTransfer = new FileTransfer(this, new FileTransfer.Sender() {
+            @Override public boolean sendText(String json) {
+                WsClient c = ws;
+                if (c == null || !c.isOpen()) return false;
+                c.sendText(json);
+                return true;
+            }
+            @Override public boolean sendBinary(byte[] data) {
+                WsClient c = ws;
+                if (c == null || !c.isOpen()) return false;
+                c.sendBinary(data);
+                return true;
+            }
+        }, s -> ui.post(() -> fileStatusView.setText(s)));
         buildUi();
         connectLoop();
     }
@@ -129,6 +161,18 @@ public class ViewerActivity extends Activity {
         row2.addView(smallBtn("⌫", v -> sendKey("Backspace")));
         root.addView(row2);
 
+        LinearLayout row3 = new LinearLayout(this);
+        row3.addView(smallBtn("📁 Gửi file", v -> pickFile()));
+        audioBtn = smallBtn("🔊 Bật tiếng", v -> toggleAudio());
+        row3.addView(audioBtn);
+        root.addView(row3);
+
+        fileStatusView = new TextView(this);
+        fileStatusView.setTextColor(Color.rgb(147, 197, 253));
+        fileStatusView.setTextSize(13);
+        fileStatusView.setPadding(24, 4, 24, 12);
+        root.addView(fileStatusView);
+
         setContentView(root);
     }
 
@@ -144,9 +188,11 @@ public class ViewerActivity extends Activity {
                         setStatus("Đã nối máy chủ, đang chờ máy kia (mã " + code + ")…");
                     }
                     @Override public void onText(String text) { handleText(text); }
-                    @Override public void onBinary(byte[] data) { showFrame(data); }
+                    @Override public void onBinary(byte[] data) { handleBinary(data); }
                     @Override public void onClosed(String reason) {
                         peerOn = false;
+                        stopAudioPlayback();
+                        if (fileTransfer != null) fileTransfer.cancelAll();
                         if (!stopping) setStatus(reason + " — tự kết nối lại…");
                     }
                 });
@@ -171,15 +217,27 @@ public class ViewerActivity extends Activity {
         switch (t) {
             case "peer":
                 peerOn = Json.bool(json, "on");
+                if (!peerOn) {
+                    stopAudioPlayback();
+                    if (fileTransfer != null) fileTransfer.cancelAll();
+                }
                 setStatus(peerOn ? "Đang điều khiển máy kia"
                         : "Máy kia chưa vào / đã thoát — đang chờ…");
+                break;
+            case "file-begin":
+            case "file-end":
+            case "file-cancel":
+            case "file-done":
+                if (fileTransfer != null) fileTransfer.handleText(json);
                 break;
             case "info": {
                 remoteW = (int) Json.num(json, "w", 0);
                 remoteH = (int) Json.num(json, "h", 0);
                 String name = Json.str(json, "name");
+                remoteAudio = Json.bool(json, "audio");
                 setStatus("Đang điều khiển: " + (name == null ? "máy kia" : name)
-                        + " (" + remoteW + "×" + remoteH + ")");
+                        + " (" + remoteW + "×" + remoteH + ")"
+                        + (remoteAudio ? "" : " — máy kia không phát được tiếng"));
                 break;
             }
             case "err": {
@@ -195,9 +253,22 @@ public class ViewerActivity extends Activity {
         }
     }
 
-    private void showFrame(byte[] jpeg) {
+    private void handleBinary(byte[] data) {
+        if (data.length == 0) return;
+        switch (data[0]) {
+            case 0x01: showFrame(data, 1); break;
+            case 0x02: if (fileTransfer != null) fileTransfer.handleChunk(data); break;
+            case 0x03: queueAudio(data); break;
+            default:
+                // Legacy v1 frame without type byte (raw JPEG starts 0xFF).
+                if ((data[0] & 0xFF) == 0xFF) showFrame(data, 0);
+                break;
+        }
+    }
+
+    private void showFrame(byte[] jpeg, int offset) {
         if (!decoding.compareAndSet(false, true)) return; // drop frame if busy
-        Bitmap bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length);
+        Bitmap bmp = BitmapFactory.decodeByteArray(jpeg, offset, jpeg.length - offset);
         if (bmp == null) {
             decoding.set(false);
             return;
@@ -295,9 +366,115 @@ public class ViewerActivity extends Activity {
         }
     }
 
+    // ---------- file transfer ----------
+
+    private void pickFile() {
+        if (!peerOn) {
+            Toast.makeText(this, "Chưa kết nối được máy kia", Toast.LENGTH_LONG).show();
+            return;
+        }
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        startActivityForResult(i, REQ_FILE);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_FILE && resultCode == RESULT_OK && data != null) {
+            Uri uri = data.getData();
+            if (uri != null) fileTransfer.sendFile(uri);
+        }
+    }
+
+    // ---------- audio playback ----------
+
+    private void toggleAudio() {
+        if (audioOn) {
+            send("{\"t\":\"audio\",\"on\":false}");
+            stopAudioPlayback();
+            return;
+        }
+        if (!peerOn) {
+            Toast.makeText(this, "Chưa kết nối được máy kia", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (!remoteAudio) {
+            Toast.makeText(this, "Máy kia không phát được tiếng", Toast.LENGTH_LONG).show();
+            return;
+        }
+        startAudioPlayback();
+        send("{\"t\":\"audio\",\"on\":true}");
+    }
+
+    private synchronized void startAudioPlayback() {
+        if (audioOn) return;
+        int minBuf = AudioTrack.getMinBufferSize(16000,
+                AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
+        audioTrack = new AudioTrack(
+                new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build(),
+                new AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(16000)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build(),
+                Math.max(minBuf, 16000), // ~0.5s buffer
+                AudioTrack.MODE_STREAM,
+                AudioManager.AUDIO_SESSION_ID_GENERATE);
+        audioQueue.clear();
+        audioTrack.play();
+        audioOn = true;
+        ui.post(() -> audioBtn.setText("🔇 Tắt tiếng"));
+        audioThread = new Thread(() -> {
+            while (audioOn) {
+                try {
+                    byte[] chunk = audioQueue.take();
+                    AudioTrack t = audioTrack;
+                    if (t != null) t.write(chunk, 0, chunk.length);
+                } catch (InterruptedException e) {
+                    break;
+                } catch (Exception ignored) { }
+            }
+        }, "dkx-viewer-audio");
+        audioThread.setDaemon(true);
+        audioThread.start();
+    }
+
+    private synchronized void stopAudioPlayback() {
+        boolean was = audioOn;
+        audioOn = false;
+        if (audioThread != null) {
+            audioThread.interrupt();
+            audioThread = null;
+        }
+        if (audioTrack != null) {
+            try { audioTrack.stop(); } catch (Exception ignored) { }
+            try { audioTrack.release(); } catch (Exception ignored) { }
+            audioTrack = null;
+        }
+        audioQueue.clear();
+        if (was) ui.post(() -> audioBtn.setText("🔊 Bật tiếng"));
+    }
+
+    private void queueAudio(byte[] data) {
+        if (!audioOn || data.length < 2) return;
+        byte[] pcm = new byte[data.length - 1];
+        System.arraycopy(data, 1, pcm, 0, pcm.length);
+        if (!audioQueue.offer(pcm)) {
+            audioQueue.poll(); // drop oldest, keep latency low
+            audioQueue.offer(pcm);
+        }
+    }
+
     @Override
     protected void onDestroy() {
         stopping = true;
+        stopAudioPlayback();
+        if (fileTransfer != null) fileTransfer.cancelAll();
         ui.removeCallbacks(holdChecker);
         if (ws != null) ws.close();
         if (wsThread != null) wsThread.interrupt();

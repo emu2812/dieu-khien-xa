@@ -30,3 +30,16 @@ WebSocket: wss://dieu-khien-xa.nguyenhailinh140101.workers.dev/ws?role=host|view
 ## Bảo mật tối thiểu
 - Chỉ relay trong cùng code; không lưu khung hình; pass không ghi log.
 - Host tự sinh code+pass mới mỗi lần mở chế độ chờ kết nối (cho phép đổi thủ công).
+
+## Bổ sung v2: truyền file + âm thanh (18/12/2026)
+Mọi binary message có byte đầu phân loại:
+- 0x01 + JPEG (khung hình, host -> viewer)
+- 0x02 + 8 byte ASCII mã truyền file + dữ liệu chunk (tối đa 256KB/chunk, hai chiều)
+- 0x03 + PCM16LE mono 16000Hz (âm thanh máy host -> viewer, chunk ~100ms)
+Text bổ sung:
+- {"t":"file-begin","id":"8kýtự","name":"tên file","size":123} trước khi gửi chunk
+- {"t":"file-end","id":"..."} sau chunk cuối; phía nhận lưu file và trả {"t":"file-done","id":"...","ok":true}
+- {"t":"file-cancel","id":"..."} hủy truyền
+- {"t":"audio","on":true|false} viewer yêu cầu bật/tắt âm thanh từ host
+- info của host thêm "audio":true nếu phát được âm thanh
+Server relay binary cả hai chiều, chặn message >4MB.

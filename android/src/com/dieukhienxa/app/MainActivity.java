@@ -3,6 +3,7 @@ package com.dieukhienxa.app;
 import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
+import android.net.Uri;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -26,11 +27,12 @@ import java.security.SecureRandom;
 public class MainActivity extends Activity {
 
     private static final int REQ_CAPTURE = 1001;
+    private static final int REQ_FILE = 1002;
     private final SecureRandom random = new SecureRandom();
     private final Handler ui = new Handler(Looper.getMainLooper());
 
     private TextView codeView, passView, hostStatus;
-    private Button startBtn, stopBtn, accessBtn;
+    private Button startBtn, stopBtn, accessBtn, sendFileBtn;
     private EditText codeInput, passInput;
     private String code, pass;
 
@@ -130,6 +132,19 @@ public class MainActivity extends Activity {
         });
         root.addView(stopBtn, lp(12));
 
+        sendFileBtn = button("📁 Gửi file sang máy kia");
+        sendFileBtn.setOnClickListener(v -> {
+            if (!HostService.running || !HostService.peerOn) {
+                toast("Máy kia chưa kết nối");
+                return;
+            }
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("*/*");
+            startActivityForResult(i, REQ_FILE);
+        });
+        root.addView(sendFileBtn, lp(12));
+
         hostStatus = label("", 15, false);
         root.addView(hostStatus, lp(16));
 
@@ -173,6 +188,13 @@ public class MainActivity extends Activity {
     }
 
     private void startHost() {
+        // Optional: lets the other side hear this phone (API 29+).
+        // Denied is fine — screen sharing still works without audio.
+        if (Build.VERSION.SDK_INT >= 29
+                && checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 8);
+        }
         if (!ControlAccessibilityService.isEnabled()) {
             toast("Chưa bật quyền trợ năng — máy kia sẽ chỉ xem được, không chạm được");
         }
@@ -184,6 +206,13 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_FILE) {
+            if (resultCode == RESULT_OK && data != null) {
+                Uri uri = data.getData();
+                if (uri != null) HostService.sendFile(uri);
+            }
+            return;
+        }
         if (requestCode != REQ_CAPTURE) return;
         if (resultCode != RESULT_OK || data == null) {
             toast("Bạn chưa cho phép chia sẻ màn hình");
@@ -207,8 +236,11 @@ public class MainActivity extends Activity {
                     : "1. Bật quyền trợ năng (để máy kia chạm/vuốt được)");
             startBtn.setEnabled(!HostService.running);
             stopBtn.setEnabled(HostService.running);
+            sendFileBtn.setEnabled(HostService.running && HostService.peerOn);
             if (HostService.running) {
-                hostStatus.setText("Trạng thái: " + HostService.status);
+                hostStatus.setText("Trạng thái: " + HostService.status
+                        + (HostService.fileStatus.isEmpty()
+                                ? "" : "\n" + HostService.fileStatus));
             } else {
                 hostStatus.setText("Trạng thái: chưa chia sẻ");
             }

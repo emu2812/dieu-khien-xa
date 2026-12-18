@@ -7,11 +7,17 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.Manifest;
+import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.PixelFormat;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
+import android.media.AudioAttributes;
+import android.media.AudioFormat;
+import android.media.AudioPlaybackCaptureConfiguration;
+import android.media.AudioRecord;
 import android.media.Image;
 import android.media.ImageReader;
 import android.media.projection.MediaProjection;
@@ -20,6 +26,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
+import android.net.Uri;
 import android.os.PowerManager;
 import android.util.DisplayMetrics;
 import android.view.WindowManager;
@@ -46,6 +53,15 @@ public class HostService extends Service {
     public static volatile boolean running;
     public static volatile boolean peerOn;
     public static volatile String status = "";
+    public static volatile String fileStatus = "";
+    private static volatile HostService instance;
+
+    /** Called from MainActivity (SAF picker) while hosting. */
+    public static void sendFile(Uri uri) {
+        HostService h = instance;
+        if (h != null && h.fileTransfer != null) h.fileTransfer.sendFile(uri);
+        else fileStatus = "Chưa chia sẻ màn hình — không gửi được file";
+    }
 
     private MediaProjection projection;
     private VirtualDisplay virtualDisplay;
@@ -55,6 +71,11 @@ public class HostService extends Service {
     private WsClient ws;
     private Thread wsThread;
     private PowerManager.WakeLock wakeLock;
+
+    private FileTransfer fileTransfer;
+    private AudioRecord audioRecord;
+    private Thread audioThread;
+    private volatile boolean audioOn;
 
     private int screenW, screenH, densityDpi;
     private volatile boolean stopping;
@@ -71,6 +92,22 @@ public class HostService extends Service {
         }
         if (running) return START_STICKY;
         stopping = false;
+        instance = this;
+        fileStatus = "";
+        fileTransfer = new FileTransfer(this, new FileTransfer.Sender() {
+            @Override public boolean sendText(String json) {
+                WsClient c = ws;
+                if (c == null || !c.isOpen()) return false;
+                c.sendText(json);
+                return true;
+            }
+            @Override public boolean sendBinary(byte[] data) {
+                WsClient c = ws;
+                if (c == null || !c.isOpen()) return false;
+                c.sendBinary(data);
+                return true;
+            }
+        }, s -> fileStatus = s);
         startForegroundWithNotification();
         running = true;
         peerOn = false;
@@ -195,7 +232,11 @@ public class HostService extends Service {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             bitmap.compress(Bitmap.CompressFormat.JPEG, 60, out);
             bitmap.recycle();
-            ws.sendBinary(out.toByteArray());
+            byte[] jpeg = out.toByteArray();
+            byte[] msg = new byte[jpeg.length + 1];
+            msg[0] = 0x01;
+            System.arraycopy(jpeg, 0, msg, 1, jpeg.length);
+            ws.sendBinary(msg);
         } catch (Exception ignored) {
         } finally {
             if (image != null) image.close();
@@ -211,9 +252,15 @@ public class HostService extends Service {
                         status = "Đang chờ máy khác kết nối (mã " + code + ")";
                     }
                     @Override public void onText(String text) { handleCommand(text); }
-                    @Override public void onBinary(byte[] data) { }
+                    @Override public void onBinary(byte[] data) {
+                        if (data.length > 0 && data[0] == 0x02 && fileTransfer != null) {
+                            fileTransfer.handleChunk(data);
+                        }
+                    }
                     @Override public void onClosed(String reason) {
                         peerOn = false;
+                        stopAudio();
+                        if (fileTransfer != null) fileTransfer.cancelAll();
                         if (!stopping) status = reason + " — đang kết nối lại…";
                     }
                 });
@@ -238,11 +285,25 @@ public class HostService extends Service {
                 peerOn = Json.bool(json, "on");
                 status = peerOn ? "Máy khác đang điều khiển điện thoại này"
                         : "Đang chờ máy khác kết nối (mã " + code + ")";
+                if (!peerOn) {
+                    stopAudio();
+                    if (fileTransfer != null) fileTransfer.cancelAll();
+                }
                 if (peerOn && ws != null) {
                     ws.sendText("{\"t\":\"info\",\"w\":" + screenW + ",\"h\":" + screenH
                             + ",\"name\":\"" + Json.esc(Build.MODEL)
-                            + "\",\"kind\":\"phone\"}");
+                            + "\",\"kind\":\"phone\",\"audio\":" + audioCapable() + "}");
                 }
+                break;
+            case "audio":
+                if (Json.bool(json, "on")) startAudio();
+                else stopAudio();
+                break;
+            case "file-begin":
+            case "file-end":
+            case "file-cancel":
+            case "file-done":
+                if (fileTransfer != null) fileTransfer.handleText(json);
                 break;
             case "err": {
                 String m = Json.str(json, "m");
@@ -309,10 +370,85 @@ public class HostService extends Service {
         }
     }
 
+    private boolean audioCapable() {
+        return Build.VERSION.SDK_INT >= 29
+                && checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private synchronized void startAudio() {
+        if (audioOn || !audioCapable() || projection == null) return;
+        try {
+            AudioPlaybackCaptureConfiguration config =
+                    new AudioPlaybackCaptureConfiguration.Builder(projection)
+                            .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                            .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                            .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+                            .build();
+            AudioFormat format = new AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(16000)
+                    .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+                    .build();
+            int minBuf = AudioRecord.getMinBufferSize(16000,
+                    AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+            audioRecord = new AudioRecord.Builder()
+                    .setAudioFormat(format)
+                    .setBufferSizeInBytes(Math.max(minBuf, 6400))
+                    .setAudioPlaybackCaptureConfig(config)
+                    .build();
+            if (audioRecord.getState() != AudioRecord.STATE_INITIALIZED) {
+                audioRecord.release();
+                audioRecord = null;
+                return;
+            }
+            audioRecord.startRecording();
+            audioOn = true;
+            audioThread = new Thread(() -> {
+                byte[] buf = new byte[3200]; // 100ms of 16kHz mono PCM16
+                while (audioOn && !stopping) {
+                    int n = audioRecord.read(buf, 0, buf.length);
+                    if (n > 0 && peerOn && ws != null && ws.isOpen()) {
+                        byte[] msg = new byte[n + 1];
+                        msg[0] = 0x03;
+                        System.arraycopy(buf, 0, msg, 1, n);
+                        ws.sendBinary(msg);
+                    } else if (n < 0) {
+                        break;
+                    }
+                }
+            }, "dkx-host-audio");
+            audioThread.setDaemon(true);
+            audioThread.start();
+        } catch (Exception e) {
+            audioOn = false;
+            if (audioRecord != null) {
+                try { audioRecord.release(); } catch (Exception ignored) { }
+                audioRecord = null;
+            }
+        }
+    }
+
+    private synchronized void stopAudio() {
+        audioOn = false;
+        if (audioRecord != null) {
+            try { audioRecord.stop(); } catch (Exception ignored) { }
+            try { audioRecord.release(); } catch (Exception ignored) { }
+            audioRecord = null;
+        }
+        if (audioThread != null) {
+            audioThread.interrupt();
+            audioThread = null;
+        }
+    }
+
     @Override
     public void onDestroy() {
         stopping = true;
         running = false;
+        instance = null;
+        stopAudio();
+        if (fileTransfer != null) fileTransfer.cancelAll();
         peerOn = false;
         status = "";
         if (ws != null) ws.close();

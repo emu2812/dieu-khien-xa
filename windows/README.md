@@ -14,6 +14,21 @@ Chương trình cho phép điện thoại Android (hoặc máy tính khác) xem 
    gõ tiếng Việt. Máy này in thông báo khi có người vào/ra.
 5. Nhấn **Ctrl+C** trong cửa sổ để dừng hẳn. Đóng cửa sổ cũng dừng.
 
+## Truyền file và âm thanh (giao thức v2)
+
+- **Nhận file** từ máy kia: file tự lưu vào thư mục **Downloads**
+  (không ghi được thì thư mục `DieuKhienXa` cạnh file exe), trùng tên
+  thì tự thêm hậu tố ` (1)`, ` (2)`... Cửa sổ in tiến trình và đường
+  dẫn đã lưu.
+- **Gửi file** sang máy kia, hai cách:
+  - Kéo file thả lên `dieu-khien-xa.exe` (gửi ngay khi có người kết nối).
+  - Gõ trong cửa sổ chương trình: `gui <đường dẫn file>`
+    (ví dụ `gui C:\Users\Ban\Downloads\tai-lieu.pdf`).
+- **Âm thanh**: máy kia bật âm thanh thì tiếng của máy này
+  (WASAPI loopback) được phát sang, mono 16kHz. Lúc mở chương trình,
+  cửa sổ báo sẵn máy có phát được âm thanh hay không; không phát được
+  thì chương trình vẫn chạy bình thường, chỉ thiếu tiếng.
+
 Mã và mật khẩu sinh mới mỗi lần mở chương trình; rớt mạng thì chương trình
 tự kết nối lại và giữ nguyên mã + mật khẩu trong phiên chạy đó.
 Chỉ đưa mã + mật khẩu cho người bạn tin tưởng: ai có đủ hai thứ này đều
@@ -44,3 +59,6 @@ GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o dist/dieu-khien
 - `capture_windows.go` — chụp màn hình bằng GDI, thu nhỏ tối đa 1600px,
   nén JPEG chất lượng 60.
 - `input_windows.go` — thực thi chuột/phím/gõ chữ Unicode bằng SendInput.
+- `filetransfer.go` — gửi/nhận file hai chiều (chunk 256KB, lưu Downloads).
+- `audio_windows.go` — thu âm thanh hệ thống bằng WASAPI loopback qua COM,
+  downmix mono + resample 16kHz PCM16.

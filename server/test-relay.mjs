@@ -86,9 +86,43 @@ const has = (ws, t, on) => ws.sent.some((m) => {
   check("info host->viewer", v.server.sent.some((m) => typeof m === "string" && m.includes('"info"')));
   await room.webSocketMessage(v.server, JSON.stringify({ t: "ping" }));
   check("ping->pong", has(v.server, "pong"));
-  const beforeBin = h.server.sent.length;
-  await room.webSocketMessage(v.server, new Uint8Array([1]).buffer);
-  check("binary viewer bị chặn", h.server.sent.length === beforeBin);
+  // v2: binary relay cả hai chiều (chunk file viewer->host, âm thanh host->viewer)
+  const vChunk = new Uint8Array(9 + 5);
+  vChunk[0] = 0x02; vChunk.set([65,66,67,68,69,70,71,72], 1); vChunk.set([9,8,7,6,5], 9);
+  await room.webSocketMessage(v.server, vChunk.buffer);
+  check("binary viewer->host (chunk file)", h.server.sent.includes(vChunk.buffer));
+  const aChunk = new Uint8Array([0x03, 1, 0, 255, 127]);
+  await room.webSocketMessage(h.server, aChunk.buffer);
+  check("binary host->viewer (âm thanh)", v.server.sent.includes(aChunk.buffer));
+  // Chunk file lớn 256KB hai chiều nguyên vẹn từng byte
+  const big = new Uint8Array(9 + 256 * 1024);
+  big[0] = 0x02;
+  for (let i = 1; i < big.length; i++) big[i] = i % 251;
+  await room.webSocketMessage(v.server, big.buffer);
+  const gotBig = h.server.sent[h.server.sent.length - 1];
+  check("chunk file 256KB viewer->host nguyên vẹn",
+    gotBig === big.buffer && new Uint8Array(gotBig)[big.length - 1] === big[big.length - 1]);
+  await room.webSocketMessage(h.server, big.buffer);
+  check("chunk file 256KB host->viewer nguyên vẹn",
+    v.server.sent[v.server.sent.length - 1] === big.buffer);
+  // Chặn message >4MB cả hai chiều; đúng 4MB vẫn qua
+  const over = new Uint8Array(4 * 1024 * 1024 + 1);
+  const hBefore = h.server.sent.length, vBefore = v.server.sent.length;
+  await room.webSocketMessage(v.server, over.buffer);
+  await room.webSocketMessage(h.server, over.buffer);
+  check("binary >4MB bị chặn cả hai chiều",
+    h.server.sent.length === hBefore && v.server.sent.length === vBefore);
+  const exact = new Uint8Array(4 * 1024 * 1024);
+  await room.webSocketMessage(v.server, exact.buffer);
+  check("binary đúng 4MB vẫn qua", h.server.sent.includes(exact.buffer));
+  // Text file-begin/file-end/file-done/audio relay hai chiều
+  await room.webSocketMessage(v.server, JSON.stringify({ t: "file-begin", id: "ABCDEFGH", name: "a.bin", size: 3 }));
+  await room.webSocketMessage(h.server, JSON.stringify({ t: "file-done", id: "ABCDEFGH", ok: true }));
+  await room.webSocketMessage(v.server, JSON.stringify({ t: "audio", on: true }));
+  check("text file/audio relay hai chiều",
+    h.server.sent.some((m) => typeof m === "string" && m.includes('"file-begin"')) &&
+    v.server.sent.some((m) => typeof m === "string" && m.includes('"file-done"')) &&
+    h.server.sent.some((m) => typeof m === "string" && m.includes('"audio"')));
 
   // 4. Viewer mới thay viewer cũ, host không nhận peer off giả
   const v2 = await connect(room, "viewer", "1234");
@@ -112,6 +146,17 @@ const has = (ws, t, on) => ws.sent.some((m) => {
   await room.webSocketClose(h2.server, 1000, "", true);
   const h3 = await connect(room, "host", "7777");
   check("cả hai rời, pass mới đăng ký được", !h3.server.closed);
+}
+
+// 7. Khóa thử sai: sai 8 lần -> khóa 5 phút, nhập đúng cũng bị err
+{
+  const { room } = makeRoom();
+  await connect(room, "host", "1234");
+  for (let i = 0; i < 8; i++) await connect(room, "viewer", "9999");
+  const locked = await connect(room, "viewer", "1234");
+  check("sai 8 lần bị khóa, đúng pass cũng err",
+    has(locked.server, "err") && !!locked.server.closed &&
+    locked.server.sent.some((m) => typeof m === "string" && m.includes("khóa")));
 }
 
 console.log(fails === 0 ? "\nTất cả đạt." : "\n" + fails + " mục hỏng.");
