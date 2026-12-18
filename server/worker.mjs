@@ -160,6 +160,33 @@ const PAGE = `<!DOCTYPE html>
     </div>
   </div>
 
+  <div class="card" id="hostCard">
+    <h2>Chia sẻ màn hình máy này (macOS / Linux / Windows, không cần cài app)</h2>
+    <div class="hint">Máy macOS, Linux hoặc Windows mở trang này bằng Chrome/Edge, bấm nút dưới, chọn màn hình/cửa sổ muốn chia sẻ. Trang sẽ hiện mã 6 số và mật khẩu; phía kia nhập mã ở trên (hoặc mở link mời) để xem màn hình, gửi file, nhắn tin và chỉ điểm bằng con trỏ. Trình duyệt không cho điều khiển chuột/phím thật của máy này, nên đây là chế độ xem và hướng dẫn; muốn điều khiển thật trên Windows/Android thì dùng app tải ở dưới. iPhone/iPad: Safari không cho chia sẻ màn hình qua web, chỉ xem và điều khiển máy khác được.</div>
+    <div class="row" style="margin-top:10px">
+      <button id="btnHostStart" class="primary">🖥 Chia sẻ màn hình máy này</button>
+      <button id="btnHostStop" class="danger" disabled>Dừng chia sẻ</button>
+      <button id="btnHostInvite" disabled>🔗 Tạo link mời một lần</button>
+      <button id="btnHostHistory" disabled>Lịch sử kết nối</button>
+    </div>
+    <div id="hostCode" style="font-size:22px;font-weight:700;margin-top:10px;letter-spacing:2px"></div>
+    <div id="hostStatus" class="hint" style="margin-top:6px">Chưa chia sẻ.</div>
+    <div id="hostPreviewWrap" style="position:relative;margin-top:10px;display:none;background:#020617;border:1px solid #334155;border-radius:10px;overflow:hidden">
+      <video id="hostVideo" autoplay muted playsinline style="width:100%;display:block"></video>
+      <div id="hostPointer" style="position:absolute;width:22px;height:22px;border:3px solid #facc15;border-radius:50%;background:rgba(250,204,21,.35);transform:translate(-50%,-50%);display:none;pointer-events:none"></div>
+    </div>
+    <div class="btns">
+      <button id="btnHostFile" disabled>📁 Gửi file sang phía kia</button>
+    </div>
+    <input id="hostFileInput" type="file" style="display:none">
+    <div id="hostLog" class="hint" style="margin-top:10px;white-space:pre-wrap"></div>
+    <div class="row" style="margin-top:8px">
+      <div style="flex:1 1 220px"><label for="hostChatTxt">Nhắn tin cho phía đang xem</label>
+        <input id="hostChatTxt" type="text" placeholder="Nhập tin nhắn rồi bấm Gửi" autocomplete="off" style="width:100%;font-size:16px;letter-spacing:0;text-align:left"></div>
+      <button id="btnHostChat" class="primary" disabled>Gửi tin</button>
+    </div>
+  </div>
+
   <div class="card">
     <h2>Tải app cho máy cần điều khiển</h2>
     <div class="dl">
@@ -167,7 +194,7 @@ const PAGE = `<!DOCTYPE html>
       <a href="/tai-windows">Tải app Windows (EXE)</a>
     </div>
     <div class="hint" id="versionInfo" style="margin-top:10px">Đang kiểm tra phiên bản mới nhất…</div>
-    <div class="hint" style="margin-top:6px">Cài app trên điện thoại hoặc máy tính cần điều khiển, mở chế độ chờ kết nối để lấy mã 6 số và mật khẩu 4 số, rồi nhập ở trên. Trang web này dùng để điều khiển; app cài trên máy kia mới là phía được điều khiển.</div>
+    <div class="hint" style="margin-top:6px">Cài app trên điện thoại hoặc máy tính cần điều khiển, mở chế độ chờ kết nối để lấy mã 6 số và mật khẩu 4 số, rồi nhập ở trên. Trang web này dùng để điều khiển; app cài trên máy kia mới là phía được điều khiển thật. Máy macOS/Linux không có app riêng thì dùng mục Chia sẻ màn hình máy này ở trên (xem và hướng dẫn, không điều khiển chuột/phím thật).</div>
   </div>
 </main>
 <script>
@@ -292,7 +319,7 @@ const PAGE = `<!DOCTYPE html>
       } else if (m.t === "role") {
         handleRole(m);
       } else if (m.t === "info") {
-        peerName = (m.name || "Máy kia") + (m.kind === "phone" ? " (điện thoại)" : m.kind === "pc" ? " (máy tính)" : "")
+        peerName = (m.name || "Máy kia") + (m.kind === "phone" ? " (điện thoại)" : m.kind === "pc" ? " (máy tính)" : m.kind === "web" ? " (chia sẻ qua trình duyệt)" : "")
           + (m.w && m.h ? " · " + m.w + "×" + m.h : "");
         $("peerInfo").textContent = peerName;
         peerKind = m.kind || "";
@@ -1083,6 +1110,385 @@ const PAGE = `<!DOCTYPE html>
   fetch("/api/version").then(function(r){return r.json();}).then(function(v){
     $("versionInfo").textContent = "Phiên bản mới nhất (đồng bộ tự động): Android " + v.android.versionName + " · Windows " + v.windows.version + ". Trong mỗi app đều có nút/lệnh cập nhật lên bản này.";
   }).catch(function(){ $("versionInfo").textContent = ""; });
+})();
+</script>
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var NL = String.fromCharCode(10);
+  var ws = null, stream = null, code = "", pass = "";
+  var viewerOn = false, audioWanted = false, viewOnly = false;
+  var maxW = 1280, jpgQ = 0.6, frameMs = 100, frameTimer = null, sendingFrame = false;
+  var encKey = null, encOn = false, encChain = Promise.resolve();
+  var recvFile = null, micCtx = null, micNextTime = 0;
+  var audioCtx = null, audioNode = null, audioSrc = null, pcmCarry = [];
+
+  function log(s) {
+    var el = $("hostLog");
+    el.textContent = (el.textContent + s + NL).slice(-3000);
+  }
+  function status(s) { $("hostStatus").textContent = s; }
+  function randDigits(n) {
+    var a = new Uint32Array(n); crypto.getRandomValues(a);
+    var s = ""; for (var i = 0; i < n; i++) s += String(a[i] % 10);
+    return s;
+  }
+  function b64encode(buf) {
+    var b = new Uint8Array(buf), s = "";
+    for (var i = 0; i < b.length; i += 32768)
+      s += String.fromCharCode.apply(null, b.subarray(i, i + 32768));
+    return btoa(s);
+  }
+  function b64decode(s) {
+    var bin = atob(s), b = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i);
+    return b;
+  }
+  function setupEnc() {
+    encOn = false; encKey = null;
+    crypto.subtle.digest("SHA-256", new TextEncoder().encode("dkx1:" + code + ":" + pass))
+      .then(function (h) { return crypto.subtle.importKey("raw", h, "AES-GCM", false, ["encrypt", "decrypt"]); })
+      .then(function (k) { encKey = k; })
+      .catch(function () { encKey = null; });
+  }
+  function encEncrypt(bytes) {
+    var nonce = crypto.getRandomValues(new Uint8Array(12));
+    return crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce }, encKey, bytes)
+      .then(function (ct) {
+        var out = new Uint8Array(12 + ct.byteLength);
+        out.set(nonce, 0); out.set(new Uint8Array(ct), 12);
+        return out;
+      });
+  }
+  function sendText(obj) {
+    if (!ws || ws.readyState !== 1) return;
+    if (!encOn || !encKey) { ws.send(JSON.stringify(obj)); return; }
+    var plain = new TextEncoder().encode(JSON.stringify(obj));
+    encChain = encChain.then(function () { return encEncrypt(plain); })
+      .then(function (out) {
+        if (ws && ws.readyState === 1)
+          ws.send(JSON.stringify({ t: "enc", d: b64encode(out.buffer) }));
+      }).catch(function () {});
+  }
+  function sendBinary(bytes) {
+    if (!ws || ws.readyState !== 1) return;
+    if (ws.bufferedAmount > 4000000) return;
+    if (!encOn || !encKey) { ws.send(bytes); return; }
+    encChain = encChain.then(function () { return encEncrypt(bytes); })
+      .then(function (out) {
+        if (!ws || ws.readyState !== 1 || ws.bufferedAmount > 4000000) return;
+        var wrapped = new Uint8Array(1 + out.length);
+        wrapped[0] = 0xEE; wrapped.set(out, 1);
+        ws.send(wrapped);
+      }).catch(function () {});
+  }
+  function sendInfo() {
+    var v = $("hostVideo");
+    sendText({ t: "info", w: v.videoWidth || 1280, h: v.videoHeight || 720,
+      name: "Máy chia sẻ qua trình duyệt", kind: "web", screens: 1,
+      audio: !!(stream && stream.getAudioTracks().length), enc: true });
+  }
+  function showPointer(x, y, label) {
+    var p = $("hostPointer");
+    p.style.left = (x * 100) + "%"; p.style.top = (y * 100) + "%";
+    p.style.display = "block";
+    if (label) log(label + " tại " + Math.round(x * 100) + "%, " + Math.round(y * 100) + "% trên màn hình chia sẻ.");
+    clearTimeout(showPointer._t);
+    showPointer._t = setTimeout(function () { p.style.display = "none"; }, 4000);
+  }
+  function playMic(bytes) {
+    try {
+      if (!micCtx) { micCtx = new (window.AudioContext || window.webkitAudioContext)(); micNextTime = 0; }
+      if (micCtx.state === "suspended") micCtx.resume();
+      var n = Math.floor(bytes.length / 2);
+      var buf = micCtx.createBuffer(1, n, 16000);
+      var ch = buf.getChannelData(0);
+      var dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      for (var i = 0; i < n; i++) ch[i] = dv.getInt16(i * 2, true) / 32768;
+      var src = micCtx.createBufferSource(); src.buffer = buf;
+      src.connect(micCtx.destination);
+      var t = Math.max(micCtx.currentTime + 0.05, micNextTime);
+      src.start(t); micNextTime = t + buf.duration;
+    } catch (e) {}
+  }
+  function onFileChunk(buf) {
+    if (!recvFile) return;
+    var id = "";
+    for (var i = 1; i < 9 && i < buf.length; i++) id += String.fromCharCode(buf[i]);
+    if (id !== recvFile.id) return;
+    recvFile.parts.push(buf.slice(9));
+    recvFile.got += buf.length - 9;
+    status("Đang nhận file " + recvFile.name + ": " +
+      Math.min(100, Math.round(recvFile.got * 100 / Math.max(1, recvFile.size))) + "%");
+  }
+  function finishRecvFile() {
+    if (!recvFile) return;
+    var f = recvFile; recvFile = null;
+    if (f.got < f.size) {
+      sendText({ t: "file-done", id: f.id, ok: false });
+      log("File " + f.name + " nhận chưa đủ, đã bỏ.");
+      return;
+    }
+    var url = URL.createObjectURL(new Blob(f.parts));
+    var a = document.createElement("a");
+    a.href = url; a.download = f.name; document.body.appendChild(a); a.click();
+    setTimeout(function () { URL.revokeObjectURL(url); a.remove(); }, 4000);
+    sendText({ t: "file-done", id: f.id, ok: true });
+    log("Đã nhận file " + f.name + " (" + f.size + " byte), trình duyệt đã tải xuống.");
+    status("Đang chia sẻ. Mã " + code + " · Mật khẩu " + pass);
+  }
+  function handleText(m) {
+    if (m.t === "peer") {
+      viewerOn = !!m.on;
+      status(viewerOn ? ("Có " + (m.viewers || 1) + " phía đang xem màn hình máy này.")
+        : "Đang chờ phía kia nhập mã " + code + "…");
+      if (viewerOn) sendInfo();
+      if (!viewerOn) { encOn = false; audioWanted = false; }
+    } else if (m.t === "enc-on") {
+      if (encKey) { encOn = true; log("Đã bật mã hóa đầu-cuối với phía điều khiển."); }
+    } else if (m.t === "invite-link") {
+      log("Link mời một lần (hạn 30 phút): " + m.url);
+      if (navigator.clipboard) navigator.clipboard.writeText(m.url).catch(function () {});
+      status("Đã tạo link mời một lần và chép vào clipboard (nếu trình duyệt cho phép). Link cũng hiện ở nhật ký dưới.");
+    } else if (m.t === "history-result") {
+      var lines = (m.items || []).slice(0, 20).map(function (it) {
+        return new Date(it.ts).toLocaleString("vi-VN") + " · " + it.ev +
+          (it.via ? " · " + it.via : "") + (it.viewers ? " · " + it.viewers + " người xem" : "");
+      });
+      log("Lịch sử kết nối:" + NL + (lines.join(NL) || "(chưa có)"));
+    } else if (m.t === "ping2") {
+      sendText({ t: "pong2", ts: m.ts });
+    } else if (m.t === "quality") {
+      if (m.q === "smooth") { maxW = 960; jpgQ = 0.45; frameMs = 67; }
+      else if (m.q === "sharp") { maxW = 1920; jpgQ = 0.75; frameMs = 125; }
+      else { maxW = 1280; jpgQ = 0.6; frameMs = 100; }
+      restartFrameTimer();
+    } else if (m.t === "audio") {
+      audioWanted = !!m.on;
+      if (audioWanted && !(stream && stream.getAudioTracks().length))
+        sendText({ t: "chat", s: "[Hệ thống] Chia sẻ qua trình duyệt này không có tiếng máy (trình duyệt/hệ điều hành không cấp). Chia sẻ một thẻ Chrome thường có tiếng thẻ đó." });
+    } else if (m.t === "chat") {
+      log("Phía kia: " + (m.s || ""));
+    } else if (m.t === "clip") {
+      var s = String(m.s || "").slice(0, 100000);
+      if (navigator.clipboard && navigator.clipboard.writeText)
+        navigator.clipboard.writeText(s).then(function () { log("Đã nhận clipboard từ phía kia."); })
+          .catch(function () { log("Clipboard phía kia gửi (bấm vào trang rồi thử lại nếu cần chép): " + s.slice(0, 500)); });
+      else log("Clipboard phía kia gửi: " + s.slice(0, 500));
+    } else if (m.t === "tap" || m.t === "down") {
+      if (!viewOnly) showPointer(m.x || 0, m.y || 0, "Phía kia chỉ điểm");
+    } else if (m.t === "move") {
+      if (!viewOnly) showPointer(m.x || 0, m.y || 0, null);
+    } else if (m.t === "swipe") {
+      if (!viewOnly) showPointer(m.x2 || 0, m.y2 || 0, "Phía kia vuốt tới");
+    } else if (m.t === "text") {
+      log("Phía kia gõ chữ (chỉ hiện ở đây, trình duyệt không gõ vào máy được): " + (m.s || ""));
+    } else if (m.t === "key" || m.t === "btn") {
+      log("Phía kia bấm phím/nút: " + (m.k || m.b || "") + " (chế độ xem/hướng dẫn, không tác động vào máy).");
+    } else if (m.t === "viewonly") {
+      viewOnly = !!m.on;
+    } else if (m.t === "file-begin") {
+      recvFile = { id: m.id, name: String(m.name || "file").replace(/[\\\\/:*?"<>|]/g, "_"),
+        size: m.size || 0, got: 0, parts: [] };
+      log("Phía kia đang gửi file " + recvFile.name + "…");
+    } else if (m.t === "file-end") {
+      finishRecvFile();
+    } else if (m.t === "file-cancel") {
+      recvFile = null; log("Phía kia hủy gửi file.");
+    } else if (m.t === "file-done") {
+      log(m.ok ? "Phía kia đã nhận đủ file." : "Phía kia báo nhận file chưa đủ.");
+    } else if (m.t === "ls" || m.t === "getfile") {
+      sendText({ t: "chat", s: "[Hệ thống] Chia sẻ qua trình duyệt không cho duyệt file máy này. Hãy dùng nút Gửi file ở phía chia sẻ, hoặc app Windows/Android để duyệt file." });
+    } else if (m.t === "sys" || m.t === "blank" || m.t === "lockinput" || m.t === "screen") {
+      sendText({ t: "chat", s: "[Hệ thống] Lệnh này không thực hiện được khi chia sẻ qua trình duyệt." });
+    } else if (m.t === "err") {
+      status("Lỗi: " + (m.m || "không rõ"));
+    }
+  }
+  function handleBinary(buf) {
+    if (!buf.length) return;
+    if (buf[0] === 0x02) onFileChunk(buf);
+    else if (buf[0] === 0x04) playMic(buf.subarray(1));
+  }
+  function captureFrame() {
+    if (!viewerOn || sendingFrame || !stream) return;
+    var v = $("hostVideo");
+    if (!v.videoWidth) return;
+    sendingFrame = true;
+    var scale = Math.min(1, maxW / v.videoWidth);
+    var c = captureFrame._c || (captureFrame._c = document.createElement("canvas"));
+    c.width = Math.round(v.videoWidth * scale);
+    c.height = Math.round(v.videoHeight * scale);
+    c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
+    c.toBlob(function (blob) {
+      sendingFrame = false;
+      if (!blob) return;
+      blob.arrayBuffer().then(function (ab) {
+        var jpg = new Uint8Array(ab);
+        var out = new Uint8Array(1 + jpg.length);
+        out[0] = 0x01; out.set(jpg, 1);
+        sendBinary(out);
+      }).catch(function () {});
+    }, "image/jpeg", jpgQ);
+  }
+  function restartFrameTimer() {
+    clearInterval(frameTimer);
+    frameTimer = setInterval(captureFrame, frameMs);
+  }
+  function startAudioCapture() {
+    if (!stream || !stream.getAudioTracks().length) return;
+    try {
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      audioSrc = audioCtx.createMediaStreamSource(stream);
+      audioNode = audioCtx.createScriptProcessor(4096, 1, 1);
+      var ratio = audioCtx.sampleRate / 16000;
+      audioNode.onaudioprocess = function (ev) {
+        if (!audioWanted || !viewerOn) return;
+        var input = ev.inputBuffer.getChannelData(0);
+        var outLen = Math.floor(input.length / ratio);
+        var pcm = new Int16Array(outLen);
+        for (var i = 0; i < outLen; i++) {
+          var v = Math.max(-1, Math.min(1, input[Math.floor(i * ratio)]));
+          pcm[i] = v < 0 ? v * 32768 : v * 32767;
+        }
+        var bytes = new Uint8Array(1 + pcm.byteLength);
+        bytes[0] = 0x03;
+        bytes.set(new Uint8Array(pcm.buffer), 1);
+        sendBinary(bytes);
+      };
+      audioSrc.connect(audioNode); audioNode.connect(audioCtx.destination);
+    } catch (e) {}
+  }
+  function setButtons(on) {
+    $("btnHostStart").disabled = on;
+    $("btnHostStop").disabled = !on;
+    $("btnHostInvite").disabled = !on;
+    $("btnHostHistory").disabled = !on;
+    $("btnHostFile").disabled = !on;
+    $("btnHostChat").disabled = !on;
+  }
+  function stopHost(reason) {
+    clearInterval(frameTimer); frameTimer = null;
+    if (stream) { stream.getTracks().forEach(function (t) { t.stop(); }); stream = null; }
+    if (audioNode) { try { audioNode.disconnect(); } catch (e) {} audioNode = null; }
+    if (audioCtx) { try { audioCtx.close(); } catch (e) {} audioCtx = null; }
+    if (ws) { try { ws.close(); } catch (e) {} ws = null; }
+    viewerOn = false; encOn = false; audioWanted = false;
+    $("hostPreviewWrap").style.display = "none";
+    $("hostCode").textContent = "";
+    setButtons(false);
+    status(reason || "Đã dừng chia sẻ.");
+  }
+  function startHost() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+      status("Trình duyệt này không cho chia sẻ màn hình qua web (iPhone/iPad Safari thuộc nhóm này). Hãy dùng Chrome/Edge trên máy tính, hoặc app Android/Windows.");
+      return;
+    }
+    navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 15 }, audio: true })
+      .then(function (s) {
+        stream = s;
+        code = randDigits(6); pass = randDigits(4);
+        setupEnc();
+        var v = $("hostVideo");
+        v.srcObject = stream;
+        $("hostPreviewWrap").style.display = "block";
+        $("hostCode").textContent = "Mã: " + code + " · Mật khẩu: " + pass;
+        stream.getVideoTracks()[0].addEventListener("ended", function () {
+          stopHost("Đã dừng chia sẻ (bạn bấm dừng ở trình duyệt).");
+        });
+        var proto = location.protocol === "https:" ? "wss:" : "ws:";
+        ws = new WebSocket(proto + "//" + location.host +
+          "/ws?role=host&code=" + code + "&pass=" + pass);
+        ws.binaryType = "arraybuffer";
+        ws.onopen = function () {
+          setButtons(true);
+          status("Đang chờ phía kia nhập mã " + code + "… Giữ trang này mở trong lúc chia sẻ.");
+          log("Bắt đầu chia sẻ. Mã " + code + ", mật khẩu " + pass + ".");
+          startAudioCapture();
+          restartFrameTimer();
+          setInterval(function () {
+            if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: "ping" }));
+          }, 20000);
+        };
+        ws.onmessage = function (ev) {
+          if (typeof ev.data !== "string") {
+            var buf = new Uint8Array(ev.data);
+            if (buf.length && buf[0] === 0xEE && encKey) {
+              crypto.subtle.decrypt({ name: "AES-GCM", iv: buf.subarray(1, 13) }, encKey, buf.subarray(13))
+                .then(function (pt) { handleBinary(new Uint8Array(pt)); }).catch(function () {});
+            } else handleBinary(buf);
+            return;
+          }
+          var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+          if (m.t === "enc" && encKey) {
+            var raw = b64decode(m.d);
+            crypto.subtle.decrypt({ name: "AES-GCM", iv: raw.subarray(0, 12) }, encKey, raw.subarray(12))
+              .then(function (pt) {
+                try { handleText(JSON.parse(new TextDecoder().decode(pt))); } catch (e) {}
+              }).catch(function () {});
+            return;
+          }
+          handleText(m);
+        };
+        ws.onclose = function () {
+          if (stream) status("Mất kết nối máy chủ. Bấm Dừng rồi chia sẻ lại để lấy mã mới.");
+        };
+      })
+      .catch(function (e) {
+        status("Chưa chia sẻ được: " + (e && e.name === "NotAllowedError"
+          ? "bạn chưa chọn màn hình hoặc đã hủy hộp chọn của trình duyệt."
+          : (e && e.message) || "lỗi không rõ"));
+      });
+  }
+  $("btnHostStart").addEventListener("click", startHost);
+  $("btnHostStop").addEventListener("click", function () { stopHost(); });
+  $("btnHostInvite").addEventListener("click", function () {
+    if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: "invite" }));
+  });
+  $("btnHostHistory").addEventListener("click", function () {
+    if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: "history" }));
+  });
+  $("btnHostChat").addEventListener("click", function () {
+    var s = $("hostChatTxt").value.trim();
+    if (!s) return;
+    sendText({ t: "chat", s: s });
+    log("Bạn: " + s);
+    $("hostChatTxt").value = "";
+  });
+  $("btnHostFile").addEventListener("click", function () { $("hostFileInput").click(); });
+  $("hostFileInput").addEventListener("change", function () {
+    var f = $("hostFileInput").files[0];
+    $("hostFileInput").value = "";
+    if (!f) return;
+    if (!viewerOn) { status("Chưa có phía nào đang xem, chưa gửi file được."); return; }
+    if (f.size > 200 * 1024 * 1024) { status("File quá 200MB, không gửi qua đường này."); return; }
+    var id = "";
+    var chars = "abcdefghijklmnopqrstuvwxyz0123456789";
+    var rnd = new Uint32Array(8); crypto.getRandomValues(rnd);
+    for (var i = 0; i < 8; i++) id += chars[rnd[i] % chars.length];
+    sendText({ t: "file-begin", id: id, name: f.name, size: f.size });
+    var offset = 0;
+    function next() {
+      if (offset >= f.size) {
+        sendText({ t: "file-end", id: id });
+        log("Đã gửi xong file " + f.name + ", đang chờ phía kia xác nhận.");
+        return;
+      }
+      var slice = f.slice(offset, offset + 262144);
+      slice.arrayBuffer().then(function (ab) {
+        var chunk = new Uint8Array(ab);
+        var out = new Uint8Array(9 + chunk.length);
+        out[0] = 0x02;
+        for (var j = 0; j < 8; j++) out[1 + j] = id.charCodeAt(j);
+        out.set(chunk, 9);
+        sendBinary(out);
+        offset += chunk.length;
+        status("Đang gửi file " + f.name + ": " + Math.round(offset * 100 / f.size) + "%");
+        setTimeout(next, ws && ws.bufferedAmount > 2000000 ? 200 : 0);
+      }).catch(function () { sendText({ t: "file-cancel", id: id }); });
+    }
+    next();
+  });
 })();
 </script>
 </body>

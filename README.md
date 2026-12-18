@@ -10,3 +10,5 @@ Mã 6 số + mật khẩu 4 số, qua máy chủ trung chuyển miễn phí trê
 - Giao thức: `PROTOCOL.md`
 
 Lưu ý: iPhone chỉ xem được màn hình và điều khiển máy khác, Apple không cho điều khiển chạm từ xa trên iPhone.
+
+Máy macOS/Linux (và Windows không muốn cài app): mở trang điều khiển bằng Chrome/Edge, dùng mục "Chia sẻ màn hình máy này" để phát màn hình cho phía kia xem, gửi file, nhắn tin, chỉ điểm. Trình duyệt không cho điều khiển chuột/phím thật của máy chia sẻ; muốn điều khiển thật thì dùng app Windows/Android.
