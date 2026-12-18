@@ -124,7 +124,7 @@ public class HostService extends Service {
         return START_STICKY;
     }
 
-    private void startForegroundWithNotification() {
+    private Notification buildNotification() {
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (Build.VERSION.SDK_INT >= 26) {
             NotificationChannel ch = new NotificationChannel(
@@ -140,8 +140,11 @@ public class HostService extends Service {
         Notification.Builder b = Build.VERSION.SDK_INT >= 26
                 ? new Notification.Builder(this, "host")
                 : new Notification.Builder(this);
+        String state = peerOn ? "Đang có người điều khiển"
+                : "Đang chờ kết nối";
         Notification n = b.setContentTitle("Điều Khiển Xa đang chia sẻ màn hình")
-                .setContentText("Mã " + code + " — chạm để mở, hoặc bấm Dừng")
+                .setContentText("Mã " + code + " — " + state
+                        + ". Chạy nền kể cả khi đóng app/tắt màn hình; bấm Dừng để tắt")
                 .setSmallIcon(android.R.drawable.ic_menu_view)
                 .setContentIntent(pi)
                 .addAction(new Notification.Action.Builder(
@@ -150,6 +153,11 @@ public class HostService extends Service {
                         "Dừng", stopPi).build())
                 .setOngoing(true)
                 .build();
+        return n;
+    }
+
+    private void startForegroundWithNotification() {
+        Notification n = buildNotification();
         if (Build.VERSION.SDK_INT >= 29) {
             startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
         } else {
@@ -157,10 +165,26 @@ public class HostService extends Service {
         }
     }
 
+    private void refreshNotification() {
+        try {
+            NotificationManager nm = (NotificationManager)
+                    getSystemService(NOTIFICATION_SERVICE);
+            if (nm != null && running) nm.notify(1, buildNotification());
+        } catch (Exception ignored) { }
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        // Đóng app khỏi danh sách gần đây: vẫn chạy nền chờ/điều khiển,
+        // chỉ dừng khi người dùng bấm Dừng trên thông báo hoặc trong app.
+        super.onTaskRemoved(rootIntent);
+    }
+
     private void acquireWakeLock() {
         try {
             PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "dkx:host");
+            wakeLock.setReferenceCounted(false);
             wakeLock.acquire();
         } catch (Exception ignored) { }
     }
@@ -245,11 +269,13 @@ public class HostService extends Service {
 
     private void connectWs() {
         wsThread = new Thread(() -> {
+            int backoff = 2000;
             while (!stopping) {
                 String path = "/ws?role=host&code=" + code + "&pass=" + pass;
                 ws = new WsClient(SERVER_HOST, path, new WsClient.Listener() {
                     @Override public void onOpen() {
                         status = "Đang chờ máy khác kết nối (mã " + code + ")";
+                        refreshNotification();
                     }
                     @Override public void onText(String text) { handleCommand(text); }
                     @Override public void onBinary(byte[] data) {
@@ -266,11 +292,14 @@ public class HostService extends Service {
                 });
                 try {
                     ws.connect(); // blocks until closed
+                    backoff = 2000;
                 } catch (Exception e) {
                     if (!stopping) status = "Không kết nối được: " + e.getMessage();
                 }
                 if (stopping) break;
-                try { Thread.sleep(3000); } catch (InterruptedException e) { break; }
+                refreshNotification();
+                try { Thread.sleep(backoff); } catch (InterruptedException e) { break; }
+                backoff = Math.min(30000, backoff * 2);
             }
         }, "dkx-host-ws");
         wsThread.setDaemon(true);
@@ -285,6 +314,7 @@ public class HostService extends Service {
                 peerOn = Json.bool(json, "on");
                 status = peerOn ? "Máy khác đang điều khiển điện thoại này"
                         : "Đang chờ máy khác kết nối (mã " + code + ")";
+                refreshNotification();
                 if (!peerOn) {
                     stopAudio();
                     if (fileTransfer != null) fileTransfer.cancelAll();

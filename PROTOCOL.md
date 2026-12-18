@@ -50,3 +50,7 @@ Server relay binary cả hai chiều, chặn message >4MB.
 - Windows: lưu cấu hình cạnh exe, tùy chọn tự chạy khi đăng nhập Windows.
 - Android: lưu trong app; lưu ý Android bắt buộc xác nhận chia sẻ màn hình mỗi lần bắt đầu, không tự phát màn hình sau khởi động lại được.
 - Trang web: nhớ mã+mật khẩu đã nhập lần trước trên trình duyệt đó.
+
+## Bổ sung v4: chạy nền (18/12/2026)
+- Android host: foreground service thường trực + thông báo hiện mã kết nối, giữ kết nối khi đóng app/tắt màn hình, tự kết nối lại, xin miễn tối ưu pin; khởi động lại điện thoại thì thông báo nhắc mở app xác nhận chia sẻ màn hình (Android bắt buộc).
+- Windows: chạy ẩn ở khay hệ thống (system tray), menu chuột phải: xem mã, đổi mã cố định, bật/tắt tự chạy, thoát; tự chạy khi đăng nhập ở chế độ ẩn; vẫn giữ chế độ console khi mở kèm tham số.

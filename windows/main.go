@@ -101,6 +101,32 @@ func randomDigits(n int) string {
 func main() {
 	initPlatform()
 
+	hidden := false
+	var fileArgs []string
+	for _, arg := range os.Args[1:] {
+		switch strings.ToLower(arg) {
+		case "-nen", "-hidden", "/nen":
+			hidden = true
+		case "-dung", "-stop", "/dung":
+			stopBackground()
+			return
+		case "-console":
+			hidden = false
+		default:
+			fileArgs = append(fileArgs, arg)
+		}
+	}
+	if !acquireSingleInstance() {
+		fmt.Println("Điều Khiển Xa đã đang chạy (có thể đang chạy nền).")
+		fmt.Println("Muốn dừng bản chạy nền, mở chương trình kèm tham số: -dung")
+		return
+	}
+	writePidFile()
+	if hidden {
+		openLogFile()
+		hideConsole()
+	}
+
 	code := randomDigits(6)
 	pass := randomDigits(4)
 	fixed := false
@@ -135,7 +161,8 @@ func main() {
 	fmt.Println("  hoặc máy tính kia để điều khiển máy này.")
 	fmt.Println("  Gửi file sang máy kia: kéo file thả lên file")
 	fmt.Println("  chương trình này, hoặc gõ: gui <đường dẫn file>")
-	fmt.Println("  Gõ help để xem mọi lệnh. Nhấn Ctrl+C để dừng.")
+	fmt.Println("  Gõ help để xem mọi lệnh. Gõ nen để ẩn cửa sổ, chạy nền.")
+	fmt.Println("  Nhấn Ctrl+C để dừng.")
 	fmt.Println("----------------------------------------------")
 
 	// Dò âm thanh loopback một lần để báo đúng trong info.
@@ -150,11 +177,13 @@ func main() {
 
 	// File kéo thả lên exe đến qua tham số dòng lệnh: xếp hàng gửi
 	// ngay khi có viewer kết nối.
-	for _, arg := range os.Args[1:] {
+	for _, arg := range fileArgs {
 		fmt.Printf("Đã xếp hàng gửi file: %s\n", arg)
 		sendQueue <- arg
 	}
-	go consoleCommands()
+	if !hidden {
+		go consoleCommands()
+	}
 
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt)
@@ -468,7 +497,8 @@ func printHelp() {
 	fmt.Println("  macodinh <mã 6 số> <mật khẩu>     đặt mã cố định (mật khẩu 4-8 số),")
 	fmt.Println("                                    áp dụng ngay và mọi lần mở sau")
 	fmt.Println("  xoa-macodinh                      xóa mã cố định, quay về mã ngẫu nhiên")
-	fmt.Println("  tudong                            bật/tắt tự chạy khi đăng nhập Windows")
+	fmt.Println("  tudong                            bật/tắt tự chạy nền khi đăng nhập Windows")
+	fmt.Println("  nen                               ẩn cửa sổ, chạy nền (dừng bằng tham số -dung)")
 	fmt.Println("  help                              xem danh sách lệnh này")
 	fmt.Printf("Mã hiện tại (%s): %s  Mật khẩu: %s\n", kind, code, pass)
 	if enabled, err := autostartEnabled(); err == nil {
@@ -561,6 +591,12 @@ func consoleCommands() {
 			} else {
 				fmt.Println("Tự chạy khi đăng nhập Windows: ĐÃ TẮT.")
 			}
+		case fields[0] == "nen":
+			fmt.Println("Đang chuyển sang chạy nền: cửa sổ này sẽ ẩn, chương trình vẫn chờ kết nối.")
+			fmt.Println("Muốn dừng bản chạy nền, mở chương trình kèm tham số: -dung")
+			openLogFile()
+			hideConsole()
+			return
 		case fields[0] == "help" || fields[0] == "?":
 			printHelp()
 		default:

@@ -10,6 +10,7 @@ import android.net.Uri;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -93,6 +94,7 @@ public class ViewerActivity extends Activity {
             }
         }, s -> ui.post(() -> fileStatusView.setText(s)));
         buildUi();
+        startKeepAliveService();
         connectLoop();
     }
 
@@ -282,6 +284,19 @@ public class ViewerActivity extends Activity {
 
     private void setStatus(String s) {
         ui.post(() -> statusView.setText(s));
+        ViewerService.updateStatus(s);
+    }
+
+    // Foreground service nhẹ: xuống nền vẫn giữ kết nối/tiếng/nhận file,
+    // thông báo thường trực chạm vào quay lại màn hình này.
+    private void startKeepAliveService() {
+        try {
+            Intent svc = new Intent(this, ViewerService.class);
+            svc.putExtra(ViewerService.EXTRA_CODE, code);
+            svc.putExtra(ViewerService.EXTRA_PASS, pass);
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc);
+            else startService(svc);
+        } catch (Exception ignored) { }
     }
 
     // ---------- sending ----------
@@ -472,7 +487,15 @@ public class ViewerActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (!isFinishing()) {
+            // Hệ thống thu hồi activity khi ở nền: giữ phiên + service chạy
+            // tiếp, mở lại từ thông báo sẽ vào lại màn hình điều khiển.
+            super.onDestroy();
+            return;
+        }
         stopping = true;
+        try { stopService(new Intent(this, ViewerService.class)); }
+        catch (Exception ignored) { }
         stopAudioPlayback();
         if (fileTransfer != null) fileTransfer.cancelAll();
         ui.removeCallbacks(holdChecker);

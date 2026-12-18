@@ -27,3 +27,16 @@ xuất `dist/dieu-khien-xa.apk` và commit ngược lại repo.
 Nếu repo có secret `KEYSTORE_B64` (keystore, mật khẩu `dieukhienxa`, alias `dieukhienxa`)
 thì ký bằng khóa cố định để cài đè bản cũ; không có secret thì tự sinh khóa tạm
 (vẫn cài được, nhưng bản sau khác khóa sẽ phải gỡ bản cũ trước).
+
+## Chạy nền (v4)
+- Chế độ A: foreground service thường trực — đóng app khỏi danh sách gần đây
+  hay tắt màn hình vẫn giữ kết nối, thông báo hiện mã + trạng thái + nút Dừng,
+  rớt mạng tự kết nối lại vô hạn. Bấm "Cho phép chạy nền (bỏ qua tối ưu pin)"
+  trong app để hệ thống không giết app; một số hãng (Xiaomi, Oppo, Vivo...)
+  còn có mục tự khởi động/chạy nền riêng trong Cài đặt của máy, cần bật thêm.
+- Khởi động lại điện thoại: nếu đang bật mã cố định, app hiện thông báo nhắc
+  chạm để mở và xác nhận chia sẻ màn hình. Android bắt xác nhận
+  MediaProjection mỗi lần bắt đầu nên app KHÔNG tự phát màn hình sau khởi
+  động lại được.
+- Chế độ B: đang điều khiển mà chuyển app xuống nền, kết nối/tiếng/nhận file
+  vẫn tiếp tục nhờ foreground service nhẹ; chạm thông báo để quay lại.

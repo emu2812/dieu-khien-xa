@@ -84,3 +84,9 @@ GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o dist/dieu-khien
   downmix mono + resample 16kHz PCM16.
 - `config.go` — đọc/ghi/xóa cấu hình mã cố định (`dieu-khien-xa.ini`).
 - `autostart_windows.go` — bật/tắt tự chạy khi đăng nhập qua registry Run.
+
+## Chạy nền
+- Gõ lệnh `nen` trong cửa sổ chương trình: ẩn cửa sổ, vẫn chờ kết nối ở nền. Nhật ký ghi vào `dieu-khien-xa.log` cạnh chương trình.
+- Tự chạy khi đăng nhập Windows (`tudong`) khởi động thẳng ở chế độ chạy nền ẩn.
+- Dừng bản chạy nền: mở chương trình kèm tham số `-dung` (ví dụ tạo lối tắt sửa đích đến thêm ` -dung`), hoặc kết thúc tiến trình trong Task Manager.
+- Chỉ một bản chương trình chạy tại một thời điểm; mở lần hai sẽ báo đã đang chạy.

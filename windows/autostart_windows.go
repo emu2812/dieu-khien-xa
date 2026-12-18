@@ -41,7 +41,7 @@ func setAutostart(on bool) error {
 		// Đặt đường dẫn trong dấu ngoặc kép để thư mục có dấu cách vẫn chạy đúng.
 		out, err := exec.Command("reg", "add", autostartKey,
 			"/v", autostartValue, "/t", "REG_SZ",
-			"/d", `"`+exe+`"`, "/f").CombinedOutput()
+			"/d", `"`+exe+`" -nen`, "/f").CombinedOutput()
 		if err != nil {
 			return fmt.Errorf("ghi registry thất bại: %v (%s)", err, strings.TrimSpace(string(out)))
 		}

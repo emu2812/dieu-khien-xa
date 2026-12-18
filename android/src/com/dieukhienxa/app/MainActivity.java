@@ -12,6 +12,7 @@ import android.media.projection.MediaProjectionManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.PowerManager;
 import android.os.Looper;
 import android.provider.Settings;
 import android.text.InputType;
@@ -35,7 +36,7 @@ public class MainActivity extends Activity {
     private final Handler ui = new Handler(Looper.getMainLooper());
 
     private TextView codeView, passView, hostStatus, modeView;
-    private Button startBtn, stopBtn, accessBtn, sendFileBtn, newCodeBtn, saveFixedBtn;
+    private Button startBtn, stopBtn, accessBtn, sendFileBtn, newCodeBtn, saveFixedBtn, batteryBtn;
     private EditText codeInput, passInput, fixedCodeInput, fixedPassInput;
     private Switch fixedSwitch;
     private LinearLayout fixedBox;
@@ -286,6 +287,14 @@ public class MainActivity extends Activity {
         });
         root.addView(sendFileBtn, lp(12));
 
+        root.addView(label("Chạy nền: khi đã bấm Bắt đầu, app giữ kết nối kể cả "
+                + "khi đóng app khỏi danh sách gần đây hoặc tắt màn hình. "
+                + "Để hệ thống không giết app chạy nền, hãy cho phép app bỏ qua "
+                + "tối ưu pin:", 13, false), lp(20));
+        batteryBtn = button("Cho phép chạy nền (bỏ qua tối ưu pin)");
+        batteryBtn.setOnClickListener(v -> requestBatteryExemption());
+        root.addView(batteryBtn, lp(8));
+
         hostStatus = label("", 15, false);
         root.addView(hostStatus, lp(16));
 
@@ -387,6 +396,11 @@ public class MainActivity extends Activity {
             startBtn.setEnabled(!HostService.running);
             stopBtn.setEnabled(HostService.running);
             sendFileBtn.setEnabled(HostService.running && HostService.peerOn);
+            if (batteryBtn != null) {
+                batteryBtn.setText(batteryExempt()
+                        ? "Chạy nền: ĐÃ BỎ QUA TỐI ƯU PIN ✓"
+                        : "Cho phép chạy nền (bỏ qua tối ưu pin)");
+            }
             if (HostService.running) {
                 hostStatus.setText("Trạng thái: " + HostService.status
                         + (HostService.fileStatus.isEmpty()
@@ -397,6 +411,36 @@ public class MainActivity extends Activity {
             ui.postDelayed(this, 1000);
         }
     };
+
+    private boolean batteryExempt() {
+        try {
+            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+            return pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void requestBatteryExemption() {
+        if (batteryExempt()) {
+            toast("App đã được bỏ qua tối ưu pin — chạy nền ổn");
+            return;
+        }
+        try {
+            Intent i = new Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+            i.setData(Uri.parse("package:" + getPackageName()));
+            startActivity(i);
+        } catch (Exception e) {
+            try {
+                startActivity(new Intent(
+                        Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+                toast("Tìm “Điều Khiển Xa” rồi chọn Không tối ưu");
+            } catch (Exception e2) {
+                toast("Máy này không mở được cài đặt tối ưu pin");
+            }
+        }
+    }
 
     private void toast(String s) {
         Toast.makeText(this, s, Toast.LENGTH_LONG).show();
