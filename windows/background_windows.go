@@ -40,14 +40,6 @@ func acquireSingleInstance() bool {
 	return errno != syscall.Errno(183) // ERROR_ALREADY_EXISTS
 }
 
-func exeDir() string {
-	exe, err := os.Executable()
-	if err != nil {
-		return "."
-	}
-	return filepath.Dir(exe)
-}
-
 func pidPath() string { return filepath.Join(exeDir(), "dieu-khien-xa.pid") }
 
 func writePidFile() {
