@@ -122,6 +122,7 @@ func main() {
 		return
 	}
 	writePidFile()
+	runningHidden.Store(hidden)
 	if hidden {
 		openLogFile()
 		hideConsole()
@@ -147,6 +148,7 @@ func main() {
 
 	fmt.Println("==============================================")
 	fmt.Println("  ĐIỀU KHIỂN XA — máy tính này đang chờ kết nối")
+	fmt.Printf("  Phiên bản: %s\n", appVersion)
 	fmt.Println("==============================================")
 	if fixed {
 		fmt.Println("  Đang dùng mã cố định (dùng lại mọi lần mở).")
@@ -184,6 +186,8 @@ func main() {
 	if !hidden {
 		go consoleCommands()
 	}
+	// Tự kiểm tra bản mới lặng lẽ ở luồng nền, không chặn kết nối.
+	go checkUpdateQuiet()
 
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt)
@@ -499,7 +503,9 @@ func printHelp() {
 	fmt.Println("  xoa-macodinh                      xóa mã cố định, quay về mã ngẫu nhiên")
 	fmt.Println("  tudong                            bật/tắt tự chạy nền khi đăng nhập Windows")
 	fmt.Println("  nen                               ẩn cửa sổ, chạy nền (dừng bằng tham số -dung)")
+	fmt.Println("  capnhat                           kiểm tra và cập nhật lên bản mới nhất")
 	fmt.Println("  help                              xem danh sách lệnh này")
+	fmt.Printf("Phiên bản đang chạy: %s\n", appVersion)
 	fmt.Printf("Mã hiện tại (%s): %s  Mật khẩu: %s\n", kind, code, pass)
 	if enabled, err := autostartEnabled(); err == nil {
 		if enabled {
@@ -596,7 +602,10 @@ func consoleCommands() {
 			fmt.Println("Muốn dừng bản chạy nền, mở chương trình kèm tham số: -dung")
 			openLogFile()
 			hideConsole()
+			runningHidden.Store(true)
 			return
+		case fields[0] == "capnhat":
+			runUpdate()
 		case fields[0] == "help" || fields[0] == "?":
 			printHelp()
 		default:

@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -26,6 +27,14 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 
 public class MainActivity extends Activity {
@@ -37,6 +46,11 @@ public class MainActivity extends Activity {
 
     private TextView codeView, passView, hostStatus, modeView;
     private Button startBtn, stopBtn, accessBtn, sendFileBtn, newCodeBtn, saveFixedBtn, batteryBtn;
+    private Button updateBtn, installUpdateBtn;
+    private TextView updateStatus;
+    private long latestVersionCode;
+    private String latestVersionName = "", latestUrl = "";
+    private boolean updateBusy;
     private EditText codeInput, passInput, fixedCodeInput, fixedPassInput;
     private Switch fixedSwitch;
     private LinearLayout fixedBox;
@@ -60,6 +74,7 @@ public class MainActivity extends Activity {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 7);
         }
         ui.post(statusTicker);
+        checkUpdate(true); // kiểm tra lặng lẽ, chỉ báo khi có bản mới
     }
 
     private void regenerateCodes() {
@@ -154,6 +169,25 @@ public class MainActivity extends Activity {
         TextView title = label("Điều Khiển Xa", 28, true);
         root.addView(title);
         root.addView(label("Điều khiển hai chiều điện thoại Android ↔ máy tính Windows, kiểu UltraViewer.", 14, false), lp(8));
+
+        // ---- Cập nhật ----
+        LinearLayout updateRow = new LinearLayout(this);
+        updateRow.setOrientation(LinearLayout.HORIZONTAL);
+        updateRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView versionView = label("Phiên bản " + currentVersionName(), 15, true);
+        LinearLayout.LayoutParams vp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        updateRow.addView(versionView, vp);
+        updateBtn = button("⬆ Kiểm tra cập nhật");
+        updateBtn.setOnClickListener(v -> checkUpdate(false));
+        updateRow.addView(updateBtn);
+        root.addView(updateRow, lp(20));
+        updateStatus = label("", 14, false);
+        root.addView(updateStatus, lp(8));
+        installUpdateBtn = button("Tải và cài đặt bản mới");
+        installUpdateBtn.setVisibility(View.GONE);
+        installUpdateBtn.setOnClickListener(v -> downloadAndInstall());
+        root.addView(installUpdateBtn, lp(8));
 
         // ---- Host section ----
         root.addView(label("A. Cho máy khác điều khiển điện thoại này", 19, true), lp(56));
@@ -440,6 +474,226 @@ public class MainActivity extends Activity {
                 toast("Máy này không mở được cài đặt tối ưu pin");
             }
         }
+    }
+
+
+    // ---- Cập nhật app (giao thức v5) ----
+    private static final String VERSION_URL =
+            "https://dieu-khien-xa.nguyenhailinh140101.workers.dev/api/version";
+
+    private long currentVersionCode() {
+        try {
+            PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            if (Build.VERSION.SDK_INT >= 28) return pi.getLongVersionCode();
+            return pi.versionCode;
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    private String currentVersionName() {
+        try {
+            PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            return pi.versionName == null ? "?" : pi.versionName;
+        } catch (Exception e) {
+            return "?";
+        }
+    }
+
+    // silent=true: tự kiểm tra khi mở app, chỉ hiện khi có bản mới, lỗi thì im lặng.
+    private void checkUpdate(boolean silent) {
+        if (updateBusy) return;
+        updateBusy = true;
+        if (!silent) {
+            updateBtn.setEnabled(false);
+            updateStatus.setText("Đang kiểm tra cập nhật…");
+        }
+        new Thread(() -> {
+            String error = null;
+            long code = 0;
+            String name = "", url = "";
+            try {
+                String body = httpGet(VERSION_URL);
+                int i = body.indexOf("\"android\"");
+                String part = i >= 0 ? body.substring(i) : body;
+                code = (long) Json.num(part, "versionCode", 0);
+                name = Json.str(part, "versionName");
+                url = Json.str(part, "url");
+                if (code <= 0 || url == null || url.isEmpty()) {
+                    error = "Máy chủ chưa có thông tin phiên bản";
+                }
+            } catch (Exception e) {
+                error = "Không kiểm tra được cập nhật (mạng?): " + e.getMessage();
+            }
+            final String fError = error;
+            final long fCode = code;
+            final String fName = name == null ? "" : name;
+            final String fUrl = url == null ? "" : url;
+            ui.post(() -> {
+                updateBusy = false;
+                updateBtn.setEnabled(true);
+                if (fError != null) {
+                    if (!silent) updateStatus.setText(fError);
+                    return;
+                }
+                if (fCode > currentVersionCode()) {
+                    latestVersionCode = fCode;
+                    latestVersionName = fName;
+                    latestUrl = fUrl;
+                    updateStatus.setText("Có bản mới " + fName
+                            + " (bạn đang dùng " + currentVersionName() + ").");
+                    installUpdateBtn.setText("Tải và cài đặt bản mới " + fName);
+                    installUpdateBtn.setVisibility(View.VISIBLE);
+                } else {
+                    installUpdateBtn.setVisibility(View.GONE);
+                    if (!silent) {
+                        updateStatus.setText("Đang dùng bản mới nhất ("
+                                + currentVersionName() + ").");
+                    }
+                }
+            });
+        }).start();
+    }
+
+    private String httpGet(String urlStr) throws Exception {
+        HttpURLConnection c = openFollowingRedirects(urlStr);
+        try {
+            int status = c.getResponseCode();
+            if (status != 200) throw new Exception("máy chủ trả mã " + status);
+            StringBuilder sb = new StringBuilder();
+            try (BufferedReader r = new BufferedReader(new InputStreamReader(
+                    c.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = r.readLine()) != null) sb.append(line);
+            }
+            return sb.toString();
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    private HttpURLConnection openFollowingRedirects(String urlStr) throws Exception {
+        String current = urlStr;
+        for (int hop = 0; hop < 6; hop++) {
+            HttpURLConnection c =
+                    (HttpURLConnection) new URL(current).openConnection();
+            c.setConnectTimeout(10000);
+            c.setReadTimeout(30000);
+            c.setInstanceFollowRedirects(false);
+            c.setRequestProperty("User-Agent", "DieuKhienXa-Android");
+            int status = c.getResponseCode();
+            if (status == 301 || status == 302 || status == 303
+                    || status == 307 || status == 308) {
+                String loc = c.getHeaderField("Location");
+                c.disconnect();
+                if (loc == null || loc.isEmpty()) {
+                    throw new Exception("chuyển hướng thiếu địa chỉ");
+                }
+                current = new URL(new URL(current), loc).toString();
+                continue;
+            }
+            return c;
+        }
+        throw new Exception("chuyển hướng quá nhiều lần");
+    }
+
+    private void downloadAndInstall() {
+        if (updateBusy || latestUrl.isEmpty()) return;
+        if (Build.VERSION.SDK_INT >= 26
+                && !getPackageManager().canRequestPackageInstalls()) {
+            updateStatus.setText("Cần cho phép app cài đặt bản cập nhật: "
+                    + "bật \u201cCho phép từ nguồn này\u201d rồi quay lại bấm "
+                    + "\u201cTải và cài đặt bản mới\u201d lần nữa.");
+            try {
+                Intent i = new Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES);
+                i.setData(Uri.parse("package:" + getPackageName()));
+                startActivity(i);
+            } catch (Exception e) {
+                toast("Mở Cài đặt > Ứng dụng > Điều Khiển Xa > "
+                        + "Cài đặt ứng dụng không rõ nguồn gốc rồi cho phép");
+            }
+            return;
+        }
+        updateBusy = true;
+        updateBtn.setEnabled(false);
+        installUpdateBtn.setEnabled(false);
+        updateStatus.setText("Đang tải bản mới " + latestVersionName + "… 0%");
+        final String url = latestUrl;
+        new Thread(() -> {
+            String error = null;
+            try {
+                File dir = ApkProvider.updateDir(this);
+                File tmp = new File(dir, ApkProvider.APK_NAME + ".tmp");
+                File dst = new File(dir, ApkProvider.APK_NAME);
+                HttpURLConnection c = openFollowingRedirects(url);
+                try {
+                    int status = c.getResponseCode();
+                    if (status != 200) {
+                        throw new Exception("máy chủ trả mã " + status);
+                    }
+                    long total = c.getContentLengthLong();
+                    long done = 0;
+                    int lastPct = -1;
+                    try (InputStream in = c.getInputStream();
+                         FileOutputStream out = new FileOutputStream(tmp)) {
+                        byte[] buf = new byte[65536];
+                        int n;
+                        while ((n = in.read(buf)) > 0) {
+                            out.write(buf, 0, n);
+                            done += n;
+                            if (total > 0) {
+                                int pct = (int) (done * 100 / total);
+                                if (pct != lastPct) {
+                                    lastPct = pct;
+                                    final int p = pct;
+                                    ui.post(() -> updateStatus.setText(
+                                            "Đang tải bản mới " + latestVersionName
+                                                    + "… " + p + "%"));
+                                }
+                            }
+                        }
+                    }
+                    if (total > 0 && done != total) {
+                        throw new Exception("tải thiếu dữ liệu (" + done
+                                + "/" + total + " byte), thử lại");
+                    }
+                } finally {
+                    c.disconnect();
+                }
+                if (dst.exists() && !dst.delete()) {
+                    throw new Exception("không ghi đè được file cũ");
+                }
+                if (!tmp.renameTo(dst)) {
+                    throw new Exception("không lưu được file đã tải");
+                }
+            } catch (Exception e) {
+                error = "Tải bản mới thất bại: " + e.getMessage();
+            }
+            final String fError = error;
+            ui.post(() -> {
+                updateBusy = false;
+                updateBtn.setEnabled(true);
+                installUpdateBtn.setEnabled(true);
+                if (fError != null) {
+                    updateStatus.setText(fError);
+                    return;
+                }
+                updateStatus.setText("Đã tải xong bản " + latestVersionName
+                        + ", đang mở trình cài đặt…");
+                Intent i = new Intent(Intent.ACTION_VIEW);
+                i.setDataAndType(ApkProvider.apkUri(),
+                        "application/vnd.android.package-archive");
+                i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        | Intent.FLAG_ACTIVITY_NEW_TASK);
+                try {
+                    startActivity(i);
+                } catch (Exception e) {
+                    updateStatus.setText("Không mở được trình cài đặt: "
+                            + e.getMessage());
+                }
+            });
+        }).start();
     }
 
     private void toast(String s) {

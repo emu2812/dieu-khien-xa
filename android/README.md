@@ -40,3 +40,13 @@ thì ký bằng khóa cố định để cài đè bản cũ; không có secret 
   động lại được.
 - Chế độ B: đang điều khiển mà chuyển app xuống nền, kết nối/tiếng/nhận file
   vẫn tiếp tục nhờ foreground service nhẹ; chạm thông báo để quay lại.
+
+## Cập nhật app (v5)
+- Màn hình chính hiện phiên bản đang dùng + nút "⬆ Kiểm tra cập nhật":
+  app hỏi máy chủ `/api/version` (đồng bộ từ `version.json` trong kho mã),
+  có bản mới thì hiện nút "Tải và cài đặt bản mới", tải APK về cache
+  (hiện tiến trình %) rồi mở trình cài đặt Android.
+- Mỗi lần mở app tự kiểm tra lặng lẽ, chỉ báo trong giao diện khi có bản mới,
+  không tự tải.
+- Lần đầu cập nhật, Android có thể yêu cầu cho phép "Cài đặt ứng dụng
+  không rõ nguồn gốc" cho app này; app tự mở đúng màn hình cài đặt đó.

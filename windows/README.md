@@ -84,9 +84,28 @@ GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o dist/dieu-khien
   downmix mono + resample 16kHz PCM16.
 - `config.go` — đọc/ghi/xóa cấu hình mã cố định (`dieu-khien-xa.ini`).
 - `autostart_windows.go` — bật/tắt tự chạy khi đăng nhập qua registry Run.
+- `background_windows.go` — chạy nền ẩn console, một bản duy nhất, nhật ký file.
+- `update_windows.go` — kiểm tra phiên bản qua `/api/version`, tải và tự thay exe mới.
 
 ## Chạy nền
 - Gõ lệnh `nen` trong cửa sổ chương trình: ẩn cửa sổ, vẫn chờ kết nối ở nền. Nhật ký ghi vào `dieu-khien-xa.log` cạnh chương trình.
 - Tự chạy khi đăng nhập Windows (`tudong`) khởi động thẳng ở chế độ chạy nền ẩn.
 - Dừng bản chạy nền: mở chương trình kèm tham số `-dung` (ví dụ tạo lối tắt sửa đích đến thêm ` -dung`), hoặc kết thúc tiến trình trong Task Manager.
 - Chỉ một bản chương trình chạy tại một thời điểm; mở lần hai sẽ báo đã đang chạy.
+
+## Cập nhật (giao thức v5)
+
+Phiên bản đang chạy hiện ngay ở đầu cửa sổ chương trình và trong lệnh `help`.
+
+- Lúc mở, chương trình tự kiểm tra lặng lẽ ở nền (không chặn kết nối):
+  có bản mới thì in dòng "Có bản mới X, gõ capnhat để cập nhật"
+  (chạy nền thì dòng này ghi vào nhật ký `dieu-khien-xa.log`).
+- Gõ `capnhat` trong cửa sổ chương trình để cập nhật: chương trình hỏi
+  máy chủ phiên bản mới nhất, tải file exe mới về cạnh file exe hiện tại
+  (có hiện tiến trình), kiểm tra file hơn 1MB và đúng chương trình
+  Windows, rồi tự thay thế và khởi động lại bằng bản mới, giữ nguyên
+  chế độ nền/console đang dùng. Đã là bản mới nhất thì báo rõ.
+- Nếu lỗi mạng, tải hỏng hoặc thư mục chứa exe không ghi được, cập nhật
+  hủy và bản cũ vẫn chạy bình thường, không bị ảnh hưởng.
+- Lưu ý: thư mục chứa `dieu-khien-xa.exe` phải ghi được thì mới tự cập
+  nhật được (chương trình tạo file tạm + file cập nhật ngay cạnh exe).
