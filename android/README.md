@@ -172,3 +172,21 @@ thì ký bằng khóa cố định để cài đè bản cũ; không có secret 
   wakelock từng đợt 60 giây (có người thì giữ suốt phiên); màn hình
   tĩnh bỏ qua nén/gửi khung trùng, chỉ gửi nhịp sống mỗi 4 giây;
   viewer giữ wakelock có hạn 15 phút và gia hạn theo trạng thái.
+
+## Học từ đối thủ (10.0, versionCode 13, giao thức v11)
+- **Hai nhãn thống nhất**: khối host "Máy của tôi" (miễn phí hoàn
+  toàn, không giới hạn thời gian phiên), khối viewer "Hỗ trợ người
+  khác / Điều khiển máy khác".
+- **Khung hình ô lưới 0x05**: host chia khung thành lưới 4x4–8x6,
+  chỉ gửi ô thay đổi; khung đầy đủ 0x01 khi người mới vào, đổi chất
+  lượng/kích thước, định kỳ ~5 giây, hoặc quá nửa số ô đổi. Viewer
+  ghép ô lên bitmap giữ khung trước.
+- **Hồ sơ quyền host** (mục "Thêm" của khối host, mặc định Toàn
+  quyền): Chỉ xem chặn điều khiển/file/clipboard/lệnh hệ thống; Hỗ
+  trợ cho điều khiển + chat, chặn file/clipboard/hệ thống. Lệnh bị
+  chặn báo qua chat hệ thống. Viền màu quanh màn hình khi đang có
+  phiên (xanh Chỉ xem, cam Hỗ trợ, đỏ Toàn quyền) nếu vẽ được qua
+  overlay trợ năng.
+- **Danh bạ online**: POST /api/online từng máy đã lưu trên luồng
+  nền, hiện 🟢/⚪ trước tên máy; kiểm tra khi mở màn hình chính và
+  khi danh bạ thay đổi.

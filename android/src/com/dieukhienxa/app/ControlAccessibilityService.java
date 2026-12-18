@@ -6,6 +6,7 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.graphics.Path;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
@@ -47,6 +48,7 @@ public class ControlAccessibilityService extends AccessibilityService {
     @Override
     public void onDestroy() {
         hideBlankOverlay();
+        hideBorderOverlay();
         if (instance == this) instance = null;
         super.onDestroy();
     }
@@ -100,6 +102,59 @@ public class ControlAccessibilityService extends AccessibilityService {
                 if (wm != null) wm.removeView(blankView);
             } catch (Exception ignored) { }
             blankView = null;
+        });
+    }
+
+    // ---- Viền màu quanh màn hình (v11): báo đang có người xem/điều
+    // khiển từ xa. Overlay trợ năng mỏng, không chặn chạm, trong suốt
+    // ở giữa. Không vẽ được (chưa bật trợ năng/máy chặn) thì bỏ qua
+    // lặng lẽ. Lưu ý MediaProjection chụp cả viền nên phía xem cũng
+    // thấy viền này ở mép khung hình.
+    private View borderView;
+    private int borderColor;
+
+    public void showBorderOverlay(int color) {
+        mainHandler.post(() -> {
+            try {
+                WindowManager wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+                if (wm == null) return;
+                if (borderView != null) {
+                    if (borderColor == color) return;
+                    try { wm.removeView(borderView); } catch (Exception ignored) { }
+                    borderView = null;
+                }
+                View v = new View(this);
+                GradientDrawable bg = new GradientDrawable();
+                bg.setColor(Color.TRANSPARENT);
+                int strokePx = Math.max(4, Math.round(
+                        3f * getResources().getDisplayMetrics().density));
+                bg.setStroke(strokePx, color);
+                v.setBackground(bg);
+                WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                        WindowManager.LayoutParams.MATCH_PARENT,
+                        WindowManager.LayoutParams.MATCH_PARENT,
+                        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                                | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                        PixelFormat.TRANSLUCENT);
+                lp.gravity = Gravity.TOP | Gravity.START;
+                wm.addView(v, lp);
+                borderView = v;
+                borderColor = color;
+            } catch (Exception ignored) { }
+        });
+    }
+
+    public void hideBorderOverlay() {
+        mainHandler.post(() -> {
+            if (borderView == null) return;
+            try {
+                WindowManager wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+                if (wm != null) wm.removeView(borderView);
+            } catch (Exception ignored) { }
+            borderView = null;
         });
     }
 

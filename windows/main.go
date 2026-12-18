@@ -223,6 +223,7 @@ func main() {
 		fmt.Println("Tạm dùng mã ngẫu nhiên. Gõ lệnh macodinh để đặt lại mã cố định.")
 	} else if cfg != nil {
 		askAccept.Store(cfg.ask)
+		hostProfile.Store(cfg.profile)
 		if cfg.code != "" {
 			code, pass, fixed = cfg.code, cfg.pass, true
 		}
@@ -239,6 +240,8 @@ func main() {
 	fmt.Printf("ĐIỀU KHIỂN XA %s — Mã: %s  Mật khẩu: %s (%s)\n", appVersion, code, pass,
 		map[bool]string{true: "cố định", false: "ngẫu nhiên"}[fixed])
 	fmt.Printf("Link: %s\n", connectLink(code, pass))
+	fmt.Printf("Hồ sơ quyền: %s (đổi bằng lệnh quyen xem|hotro|toanquyen). Miễn phí, không giới hạn thời gian phiên.\n",
+		profileName(hostProfile.Load()))
 	fmt.Println("Đang chờ kết nối. Gõ help xem lệnh, nen chạy nền, Ctrl+C dừng.")
 	// Dò âm thanh loopback một lần để báo đúng trong info (im lặng nếu ổn).
 	var audioMsg string
@@ -345,6 +348,7 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 	defer receiver.cleanupAll()
 	defer stopMicPlayback()
 	defer func() {
+		setControlBorder(false)
 		viewOnly.Store(false)
 		setLockInput(false)
 		setBlank(false)
@@ -444,9 +448,9 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 			}
 			if msg.opcode == opBinary {
 				// Binary: 0x02 chunk file, 0x04 tiếng micro viewer (v7).
-				if peerOn.Load() && len(msg.payload) > 0 && msg.payload[0] == 0x02 {
+				if peerOn.Load() && canFileClipSys() && len(msg.payload) > 0 && msg.payload[0] == 0x02 {
 					receiver.chunk(msg.payload)
-				} else if peerOn.Load() && len(msg.payload) > 1 && msg.payload[0] == 0x04 {
+				} else if peerOn.Load() && canControl() && len(msg.payload) > 1 && msg.payload[0] == 0x04 {
 					feedMic(msg.payload[1:])
 				}
 				continue
@@ -499,7 +503,7 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 							info, _ := json.Marshal(map[string]any{
 								"t": "info", "w": w, "h": h, "name": name, "kind": "pc",
 								"audio": audioAvailable, "enc": true,
-								"screens": screenCount(), "screen": int(selectedScreen.Load()),
+								"screens": screenCount(), "screen": int(selectedScreen.Load()), "profile": profileKey(hostProfile.Load()),
 							})
 							_ = ws.writeText(string(info))
 						}
@@ -510,6 +514,7 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 					acceptPeer := func() {
 						acceptPending.Store(false)
 						peerOn.Store(true)
+						setControlBorder(true) // viền xanh báo đang bị điều khiển
 						total := curViewers.Load()
 						if total <= 0 {
 							total = 1
@@ -520,7 +525,7 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 						info, _ := json.Marshal(map[string]any{
 							"t": "info", "w": w, "h": h, "name": name, "kind": "pc",
 							"audio": audioAvailable, "enc": true,
-							"screens": screenCount(), "screen": int(selectedScreen.Load()),
+							"screens": screenCount(), "screen": int(selectedScreen.Load()), "profile": profileKey(hostProfile.Load()),
 						})
 						_ = ws.writeText(string(info))
 					}
@@ -553,6 +558,7 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 					acceptPending.Store(false)
 					curViewers.Store(0)
 					peerOn.Store(false)
+					setControlBorder(false)
 					stopAudio()
 					stopMicPlayback()
 					viewOnly.Store(false)
@@ -568,12 +574,18 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 					logSession("Mã hóa đầu-cuối đã bật")
 				}
 			case "ls":
-				if peerOn.Load() {
+				if peerOn.Load() && canFileClipSys() {
 					handleListDir(ws, cm.Path)
+				} else if peerOn.Load() {
+					blocked, _ := json.Marshal(map[string]any{"t": "chat", "s": profileBlockedMsg()})
+					_ = ws.writeText(string(blocked))
 				}
 			case "getfile":
-				if peerOn.Load() {
+				if peerOn.Load() && canFileClipSys() {
 					handleGetFile(cm.Path)
+				} else if peerOn.Load() {
+					blocked, _ := json.Marshal(map[string]any{"t": "chat", "s": profileBlockedMsg()})
+					_ = ws.writeText(string(blocked))
 				}
 			case "invite-link":
 				// v9: máy chủ cấp link hỗ trợ một lần. In link + hạn
@@ -637,7 +649,7 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 				pong, _ := json.Marshal(map[string]any{"t": "pong2", "ts": cm.Ts})
 				_ = ws.writeText(string(pong))
 			case "clip":
-				if peerOn.Load() && len(cm.S) <= 100*1024 {
+				if peerOn.Load() && canFileClipSys() && len(cm.S) <= 100*1024 {
 					if setClipboardText(cm.S) {
 						fmt.Println("Đã nhận clipboard văn bản từ máy điều khiển.")
 					}
@@ -648,12 +660,19 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 				viewOnly.Store(cm.On)
 				fmt.Printf("Chế độ chỉ xem: %v\n", cm.On)
 			case "lockinput":
-				setLockInput(cm.On)
+				if canFileClipSys() {
+					setLockInput(cm.On)
+				}
 			case "blank":
-				setBlank(cm.On)
+				if canFileClipSys() {
+					setBlank(cm.On)
+				}
 			case "sys":
-				if peerOn.Load() {
+				if peerOn.Load() && canFileClipSys() {
 					doSysCommand(cm.A)
+				} else if peerOn.Load() {
+					blocked, _ := json.Marshal(map[string]any{"t": "chat", "s": profileBlockedMsg()})
+					_ = ws.writeText(string(blocked))
 				}
 			case "chat":
 				fmt.Printf("[Tin nhắn từ máy điều khiển] %s\n", cm.S)
@@ -661,55 +680,62 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 			case "screen":
 				if peerOn.Load() {
 					idx := setSelectedScreen(cm.I)
+					setControlBorder(true) // viền theo màn hình mới
 					w, h := screenSize()
 					fmt.Printf("Máy điều khiển chọn màn hình %d/%d (%dx%d).\n", idx+1, screenCount(), w, h)
 					info, _ := json.Marshal(map[string]any{
 						"t": "info", "w": w, "h": h, "name": name, "kind": "pc",
 						"audio": audioAvailable, "enc": true,
-						"screens": screenCount(), "screen": idx,
+						"screens": screenCount(), "screen": idx, "profile": profileKey(hostProfile.Load()),
 					})
 					_ = ws.writeText(string(info))
 				}
 			case "mic":
-				if cm.On && peerOn.Load() {
+				if cm.On && peerOn.Load() && canControl() {
 					startMicPlayback()
 				} else {
 					stopMicPlayback()
 				}
 			case "tap":
-				if peerOn.Load() && !viewOnly.Load() {
+				if peerOn.Load() && !viewOnly.Load() && canControl() {
 					doTap(cm.X, cm.Y)
 				}
 			case "down":
-				if peerOn.Load() && !viewOnly.Load() {
+				if peerOn.Load() && !viewOnly.Load() && canControl() {
 					doDown(cm.X, cm.Y)
 				}
 			case "move":
-				if peerOn.Load() && !viewOnly.Load() {
+				if peerOn.Load() && !viewOnly.Load() && canControl() {
 					doMove(cm.X, cm.Y)
 				}
 			case "up":
-				if peerOn.Load() && !viewOnly.Load() {
+				if peerOn.Load() && !viewOnly.Load() && canControl() {
 					doUp(cm.X, cm.Y)
 				}
 			case "swipe":
-				if peerOn.Load() && !viewOnly.Load() {
+				if peerOn.Load() && !viewOnly.Load() && canControl() {
 					go doSwipe(cm.X1, cm.Y1, cm.X2, cm.Y2, cm.Ms)
 				}
 			case "btn":
-				if peerOn.Load() && !viewOnly.Load() {
+				if peerOn.Load() && !viewOnly.Load() && canControl() {
 					doButton(cm.B)
 				}
 			case "key":
-				if peerOn.Load() && !viewOnly.Load() {
+				if peerOn.Load() && !viewOnly.Load() && canControl() {
 					doKey(cm.K)
 				}
 			case "text":
-				if peerOn.Load() && !viewOnly.Load() {
+				if peerOn.Load() && !viewOnly.Load() && canControl() {
 					doText(cm.S)
 				}
 			case "file-begin":
-				if !peerOn.Load() {
+				if !peerOn.Load() || !canFileClipSys() {
+					if peerOn.Load() {
+						blocked, _ := json.Marshal(map[string]any{"t": "chat", "s": profileBlockedMsg()})
+						_ = ws.writeText(string(blocked))
+						doneMsg, _ := json.Marshal(map[string]any{"t": "file-done", "id": cm.ID, "ok": false})
+						_ = ws.writeText(string(doneMsg))
+					}
 					continue
 				}
 				logSession("Bắt đầu nhận file: %s (%d byte)", cm.Name, cm.Size)
@@ -766,10 +792,16 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 		}
 	}()
 
-	// Luồng gửi hình: tối đa ~12 fps, chỉ khi khung thay đổi đáng kể
-	// hoặc tối thiểu 1 khung/giây để phía kia biết máy còn sống.
+	// Luồng gửi hình ô lưới (v11): khung đầy đủ 0x01 khi người mới
+	// vào/đổi màn hình/đổi chất lượng/mỗi ~5 giây; giữa các khung đầy
+	// đủ chỉ gửi ô thay đổi 0x05. Màn hình tĩnh không gửi gì ngoài
+	// khung đầy đủ nhịp sống mỗi ~5 giây.
 	var lastHash uint64
 	var lastSent time.Time
+	var lastFull time.Time
+	var prevTiles []uint64
+	prevFrameW, prevFrameH, prevQMax, prevQJPG := 0, 0, 0, 0
+	wasPeer := false
 	lastForce := forceFrame.Load()
 	staticStreak := 0
 	adaptReset()
@@ -787,6 +819,8 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 		case <-time.After(wait):
 			if !peerOn.Load() {
 				staticStreak = 0
+				wasPeer = false
+				prevTiles = nil
 				continue // không ai xem: không chụp màn hình
 			}
 			img, err := captureScreen()
@@ -797,30 +831,82 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 			now := time.Now()
 			forced := forceFrame.Load() != lastForce
 			lastForce = forceFrame.Load()
-			if !forced && h == lastHash {
-				staticStreak++
-				if now.Sub(lastSent) < 2*time.Second {
-					continue // hình tĩnh: không gửi lại
-				}
-			} else {
-				staticStreak = 0
-			}
 			qMax, qJPG, _ := effectiveQuality()
 			small := scaleDown(img, qMax)
-			var buf bytes.Buffer
-			if err := jpeg.Encode(&buf, small, &jpeg.Options{Quality: qJPG}); err != nil {
-				continue
+			fw, fh := small.Bounds().Dx(), small.Bounds().Dy()
+			cols, rows := tileGrid(fw, fh)
+			needFull := forced || !wasPeer || prevTiles == nil ||
+				fw != prevFrameW || fh != prevFrameH ||
+				qMax != prevQMax || qJPG != prevQJPG ||
+				now.Sub(lastFull) >= 5*time.Second
+			wasPeer = true
+			if !needFull && h == lastHash {
+				staticStreak++
+				continue // hình tĩnh: chờ khung đầy đủ nhịp sống 5 giây
 			}
-			payload := make([]byte, 1+buf.Len())
-			payload[0] = 0x01 // khung hình JPEG theo giao thức v2
-			copy(payload[1:], buf.Bytes())
+			staticStreak = 0
+			tiles := tileHashes(small, cols, rows)
 			sendStart := time.Now()
-			if err := ws.writeBinary(payload); err != nil {
-				return err
+			sentBytes := 0
+			if needFull {
+				var buf bytes.Buffer
+				if err := jpeg.Encode(&buf, small, &jpeg.Options{Quality: qJPG}); err != nil {
+					continue
+				}
+				payload := make([]byte, 1+buf.Len())
+				payload[0] = 0x01 // khung đầy đủ JPEG
+				copy(payload[1:], buf.Bytes())
+				if err := ws.writeBinary(payload); err != nil {
+					return err
+				}
+				sentBytes = len(payload)
+				lastFull = now
+			} else {
+				changed := 0
+				for i := range tiles {
+					if i < len(prevTiles) && tiles[i] != prevTiles[i] {
+						changed++
+					}
+				}
+				if changed == 0 {
+					continue // lấy mẫu toàn khung đổi nhưng ô nào cũng như cũ
+				}
+				if changed*5 > len(tiles)*3 {
+					// Hơn 60% ô đổi: gửi khung đầy đủ rẻ hơn nhiều ô lẻ.
+					var buf bytes.Buffer
+					if err := jpeg.Encode(&buf, small, &jpeg.Options{Quality: qJPG}); err != nil {
+						continue
+					}
+					payload := make([]byte, 1+buf.Len())
+					payload[0] = 0x01
+					copy(payload[1:], buf.Bytes())
+					if err := ws.writeBinary(payload); err != nil {
+						return err
+					}
+					sentBytes = len(payload)
+					lastFull = now
+				} else {
+					for i := range tiles {
+						if i < len(prevTiles) && tiles[i] == prevTiles[i] {
+							continue
+						}
+						payload, err := encodeTile(small, cols, rows, i, qJPG)
+						if err != nil {
+							continue
+						}
+						if err := ws.writeBinary(payload); err != nil {
+							return err
+						}
+						sentBytes += len(payload)
+					}
+				}
 			}
-			adaptObserve(time.Since(sendStart), len(payload))
+			adaptObserve(time.Since(sendStart), sentBytes)
+			prevTiles = tiles
+			prevFrameW, prevFrameH, prevQMax, prevQJPG = fw, fh, qMax, qJPG
 			lastHash = h
 			lastSent = now
+			_ = lastSent
 		}
 	}
 }
@@ -859,6 +945,7 @@ func printHelp() {
 	fmt.Println("  capnhat                           kiểm tra và cập nhật lên bản mới nhất")
 	fmt.Println("  chat <nội dung>                   gửi tin nhắn sang máy đang điều khiển")
 	fmt.Println("  hoi                               bật/tắt hỏi chấp nhận trước khi cho điều khiển")
+	fmt.Println("  quyen xem|hotro|toanquyen         hồ sơ quyền: Chỉ xem / Hỗ trợ / Toàn quyền")
 	fmt.Println("  dongy / tuchoi                    trả lời khi có máy xin điều khiển (chế độ hoi)")
 	fmt.Println("  moi                               tạo link hỗ trợ một lần (30 phút, tự sao chép)")
 	fmt.Println("  lichsu                            xem lịch sử kết nối gần nhất")
@@ -867,6 +954,7 @@ func printHelp() {
 	fmt.Printf("Mã hiện tại (%s): %s  Mật khẩu: %s\n", kind, code, pass)
 	fmt.Printf("Link kết nối nhanh: %s\n", connectLink(code, pass))
 	fmt.Printf("Hỏi chấp nhận: %v\n", askAccept.Load())
+	fmt.Printf("Hồ sơ quyền: %s\n", profileName(hostProfile.Load()))
 	if n := curViewers.Load(); n > 0 {
 		fmt.Printf("Đang có %d người xem máy này.\n", n)
 	}
@@ -994,6 +1082,25 @@ func consoleCommands() {
 			} else {
 				fmt.Println("Hỏi chấp nhận: ĐÃ TẮT. Ai có mã và mật khẩu là vào điều khiển ngay.")
 			}
+		case fields[0] == "quyen":
+			if len(fields) < 2 {
+				fmt.Printf("Hồ sơ quyền hiện tại: %s. Cách dùng: quyen xem | quyen hotro | quyen toanquyen\n", profileName(hostProfile.Load()))
+				fmt.Println("  xem       chỉ xem màn hình, không điều khiển/file/clipboard")
+				fmt.Println("  hotro     điều khiển + chat, không file/clipboard/lệnh hệ thống")
+				fmt.Println("  toanquyen mọi quyền (mặc định)")
+				continue
+			}
+			pr, ok := parseProfile(fields[1])
+			if !ok {
+				fmt.Println("Hồ sơ không hợp lệ. Cách dùng: quyen xem | quyen hotro | quyen toanquyen")
+				continue
+			}
+			if err := saveProfileConfig(pr); err != nil {
+				fmt.Println("Lưu hồ sơ quyền lỗi:", err)
+				continue
+			}
+			fmt.Printf("Hồ sơ quyền: %s (áp dụng ngay cho phiên đang chạy và mọi lần mở sau).\n", profileName(pr))
+			logSession("Đổi hồ sơ quyền: %s", profileName(pr))
 		case fields[0] == "dongy":
 			if !resolveAccept(true) {
 				fmt.Println("Không có máy nào đang chờ chấp nhận.")

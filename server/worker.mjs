@@ -7,13 +7,15 @@ const PAGE = `<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>Điều Khiển Xa</title>
+<meta name="theme-color" content="#0f172a">
+<link rel="manifest" href="data:application/manifest+json,%7B%22name%22%3A%22%C4%90i%E1%BB%81u%20Khi%E1%BB%83n%20Xa%22%2C%22short_name%22%3A%22%C4%90i%E1%BB%81u%20Khi%E1%BB%83n%20Xa%22%2C%22start_url%22%3A%22%2F%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%230f172a%22%2C%22theme_color%22%3A%22%230f172a%22%7D">
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
          background:#0f172a; color:#e2e8f0; }
   header { padding:6px 10px 2px; text-align:center; }
   h1 { margin:0; font-size:18px; letter-spacing:.5px; display:inline; }
-  .sub { display:none; }
+  .sub { color:#22c55e; font-size:12px; margin-top:2px; }
   main { max-width:none; margin:0; padding:4px 6px 12px; }
   .card { background:#1e293b; border:1px solid #334155; border-radius:10px; padding:8px; margin-bottom:6px; }
   .row { display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end; }
@@ -60,7 +62,7 @@ const PAGE = `<!DOCTYPE html>
 <body>
 <header>
   <h1>Điều Khiển Xa</h1>
-  <div class="sub">Điều khiển trực tiếp điện thoại Android và máy tính Windows ngay trên trang web này, không cần cài thêm gì ở phía điều khiển</div>
+  <div class="sub">Miễn phí hoàn toàn · Không giới hạn thời gian phiên · Không bắt tài khoản</div>
 </header>
 <main>
   <div class="card">
@@ -80,6 +82,7 @@ const PAGE = `<!DOCTYPE html>
   <div id="screenWrap" tabindex="0">
     <div id="placeholder">Màn hình máy kia sẽ hiện ở đây.<br>Di chuột là con trỏ máy kia đi theo, click/kéo/lăn chuột như dùng trực tiếp. Click vào màn hình rồi gõ bàn phím trực tiếp.</div>
     <img id="screen" alt="Màn hình máy được điều khiển" draggable="false">
+    <canvas id="screenCanvas" style="width:100%;height:auto;max-height:calc(100vh - 150px);object-fit:contain;display:none;pointer-events:none"></canvas>
   </div>
 
   <div class="card">
@@ -285,6 +288,7 @@ const PAGE = `<!DOCTYPE html>
         var buf = new Uint8Array(ev.data);
         if (!buf.length) return;
         var kind = buf[0];
+        if (kind === 0x05) { onTile(buf); return; }
         if (kind === 0x02) { onFileChunk(buf); return; }
         if (kind === 0x03) { onAudioChunk(buf); return; }
         // 0x01 + JPEG (v2); 0xFF = JPEG không tiền tố (host cũ), vẫn hiển thị.
@@ -295,6 +299,7 @@ const PAGE = `<!DOCTYPE html>
         img.onload = function () { if (lastUrl) URL.revokeObjectURL(lastUrl); lastUrl = url2; };
         img.src = url2;
         img.style.display = "block";
+        $("screenCanvas").style.display = "none";
         $("placeholder").style.display = "none";
         if (connected) setStatus(roleControl ? "Đang điều khiển máy " + code + "."
           : "Đang xem máy " + code + " (chỉ xem).", "on");
@@ -392,7 +397,8 @@ const PAGE = `<!DOCTYPE html>
   var wrap = $("screenWrap"), img = $("screen");
   var drag = null;
   function posOf(e) {
-    var r = img.getBoundingClientRect();
+    var shown = ($("screenCanvas").style.display !== "none") ? $("screenCanvas") : img;
+    var r = shown.getBoundingClientRect();
     if (!r.width || !r.height) return null;
     return { x: round4(clamp01((e.clientX - r.left) / r.width)),
              y: round4(clamp01((e.clientY - r.top) / r.height)) };
@@ -745,7 +751,12 @@ const PAGE = `<!DOCTYPE html>
     var box = $("deviceList"); box.innerHTML = "";
     loadDevices().forEach(function (d, i) {
       var b = document.createElement("button");
-      b.textContent = d.name + " (" + d.code + ")";
+      b.textContent = "○ " + d.name + " (" + d.code + ")";
+      fetch("/api/online", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: d.code, pass: d.pass }) })
+        .then(function (r) { return r.json(); })
+        .then(function (j) { b.textContent = (j.online ? "🟢 " : "○ ") + d.name + " (" + d.code + ")"; })
+        .catch(function () {});
       b.addEventListener("click", function () {
         $("code").value = d.code; $("pass").value = d.pass; connect();
       });
@@ -1114,6 +1125,30 @@ const PAGE = `<!DOCTYPE html>
   };
   $("btnBrowse").addEventListener("click", function () { lsRequest(""); });
 
+
+  var tileCanvas = null;
+  function onTile(buf) {
+    if (buf.length < 17) return;
+    var dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+    var x = dv.getUint16(5, true), y = dv.getUint16(7, true);
+    var fw = dv.getUint16(13, true), fh = dv.getUint16(15, true);
+    var cv = $("screenCanvas");
+    if (cv.width !== fw || cv.height !== fh) { cv.width = fw; cv.height = fh; }
+    var jpg = buf.subarray(17);
+    var url = URL.createObjectURL(new Blob([jpg], { type: "image/jpeg" }));
+    var im = new Image();
+    im.onload = function () {
+      try { cv.getContext("2d").drawImage(im, x, y); } catch (e) {}
+      URL.revokeObjectURL(url);
+    };
+    im.src = url;
+    cv.style.display = "block";
+    img.style.display = "none";
+    $("placeholder").style.display = "none";
+    frames++;
+    if (connected) setStatus("Đang điều khiển máy kia.", "on");
+  }
+  window.__dkxOnTile = onTile;
   fetch("/api/version").then(function(r){return r.json();}).then(function(v){
     $("versionInfo").textContent = "Phiên bản mới nhất (đồng bộ tự động): Android " + v.android.versionName + " · Windows " + v.windows.version + ". Trong mỗi app đều có nút/lệnh cập nhật lên bản này.";
   }).catch(function(){ $("versionInfo").textContent = ""; });
@@ -1581,6 +1616,11 @@ export class RelayRoom {
 
   async fetch(request) {
     const url = new URL(request.url);
+    if (url.searchParams.get("online") === "1") {
+      const hosts = this.sockets("host");
+      const passOk = hosts.length > 0 && this.attachment(hosts[0]).pass === (url.searchParams.get("pass") || "");
+      return new Response(JSON.stringify({ online: passOk }), { headers: { "Content-Type": "application/json" } });
+    }
     const role = url.searchParams.get("role");
     const code = url.searchParams.get("code") || "";
     const pass = url.searchParams.get("pass") || "";
@@ -1838,6 +1878,15 @@ export default {
       } catch (e) {}
       return new Response(JSON.stringify({ android: { versionCode: 0, versionName: "?", url: "/tai-android" }, windows: { version: "?", url: "/tai-windows" } }),
         { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+    }
+    if (url.pathname === "/api/online" && request.method === "POST") {
+      let body = {};
+      try { body = await request.json(); } catch (e) {}
+      const code = String(body.code || ""), pass = String(body.pass || "");
+      if (!/^\d{6}$/.test(code) || !/^\d{4,8}$/.test(pass))
+        return new Response(JSON.stringify({ online: false }), { headers: { "Content-Type": "application/json" } });
+      const stub = env.RELAY_DO.get(env.RELAY_DO.idFromName(code));
+      return stub.fetch("https://relay/online?online=1&pass=" + encodeURIComponent(pass));
     }
     if (url.pathname === "/tai-android") {
       return Response.redirect("https://raw.githubusercontent.com/emu2812/dieu-khien-xa/main/android/dist/dieu-khien-xa.apk", 302);

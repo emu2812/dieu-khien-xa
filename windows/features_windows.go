@@ -235,8 +235,8 @@ func watchClipboard(ws *wsConn, peerOn *atomic.Bool, sessDone <-chan struct{}) {
 		case <-sessDone:
 			return
 		case <-t.C:
-			if !peerOn.Load() {
-				continue
+			if !peerOn.Load() || !canFileClipSys() {
+				continue // hồ sơ Chỉ xem/Hỗ trợ: không gửi clipboard
 			}
 			s, ok := getClipboardText()
 			if !ok || s == "" || len(s) > 100*1024 {

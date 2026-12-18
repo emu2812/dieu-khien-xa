@@ -88,6 +88,12 @@ public class HostService extends Service {
     public static volatile int historySeq;
     private static volatile HostService instance;
 
+    /** MainActivity: đổi hồ sơ quyền xong gọi để viền màu cập nhật ngay. */
+    public static void refreshProfileUi() {
+        HostService h = instance;
+        if (h != null) h.updateBorderOverlay();
+    }
+
     /** MainActivity: chấp nhận/từ chối viewer đang chờ. */
     public static void answerAccept(boolean accept) {
         HostService h = instance;
@@ -138,14 +144,20 @@ public class HostService extends Service {
     /** Called from MainActivity (SAF picker) while hosting. */
     public static void sendFile(Uri uri) {
         HostService h = instance;
-        if (h != null && h.fileTransfer != null) h.fileTransfer.sendFile(uri);
+        if (h != null && h.hostProfile() != PROFILE_FULL) {
+            fileStatus = "Hồ sơ quyền \"" + profileName(h.hostProfile())
+                    + "\" đang chặn truyền file — đổi sang Toàn quyền trong mục Thêm";
+        } else if (h != null && h.fileTransfer != null) h.fileTransfer.sendFile(uri);
         else fileStatus = "Chưa chia sẻ màn hình — không gửi được file";
     }
 
     /** Called from MainActivity (SAF tree picker) while hosting. */
     public static void sendFolder(Uri treeUri) {
         HostService h = instance;
-        if (h != null && h.fileTransfer != null) h.fileTransfer.sendFolder(treeUri);
+        if (h != null && h.hostProfile() != PROFILE_FULL) {
+            fileStatus = "Hồ sơ quyền \"" + profileName(h.hostProfile())
+                    + "\" đang chặn truyền file — đổi sang Toàn quyền trong mục Thêm";
+        } else if (h != null && h.fileTransfer != null) h.fileTransfer.sendFolder(treeUri);
         else fileStatus = "Chưa chia sẻ màn hình — không gửi được thư mục";
     }
 
@@ -164,6 +176,21 @@ public class HostService extends Service {
     public static volatile boolean peerApproved;
     private volatile boolean viewOnly;
     private volatile boolean blankOn;
+    // Đợt 6 (v11): hồ sơ quyền host. 0=Chỉ xem, 1=Hỗ trợ, 2=Toàn quyền
+    // (mặc định). MainActivity lưu SharedPreferences "host_profile";
+    // đọc lại mỗi lệnh nên đổi giữa phiên có hiệu lực ngay.
+    public static final int PROFILE_VIEW = 0;
+    public static final int PROFILE_SUPPORT = 1;
+    public static final int PROFILE_FULL = 2;
+    public static final String KEY_HOST_PROFILE = "host_profile";
+    private final java.util.Map<String, Long> blockNoticeAt =
+            new java.util.HashMap<>();
+    // Đợt 6 (v11): khung hình ô lưới 0x05. Trạng thái lưới chỉ đụng
+    // từ luồng chụp (onFrame), trừ needFullFrame đặt từ luồng WS.
+    private volatile boolean needFullFrame = true;
+    private int[] lastCellHashes;
+    private int lastGridCols, lastGridRows, lastSentW, lastSentH;
+    private long lastFullFrameAt;
     private volatile int qualityMaxW = 1280;
     private volatile int qualityJpeg = 60;
     private volatile long qualityGapMs = 83;
@@ -231,9 +258,14 @@ public class HostService extends Service {
         inviteExpText = "";
         viewOnly = false;
         blankOn = false;
+        needFullFrame = true;
+        lastCellHashes = null;
+        lastFullFrameAt = 0;
         chatLog = "";
         clipboardSync = new ClipboardSync(this, new ClipboardSync.Sender() {
-            @Override public boolean connected() { return peerOn && peerApproved; }
+            @Override public boolean connected() {
+                return peerOn && peerApproved && hostProfile() == PROFILE_FULL;
+            }
             @Override public void sendText(String json) { sendJson(json); }
         });
         clipboardSync.start();
@@ -398,6 +430,7 @@ public class HostService extends Service {
                 screenW = frameW;
                 screenH = frameH;
                 lastFrameHash = 0;
+                needFullFrame = true; // đổi kích thước: khung đầy đủ (v11)
                 if (peerApproved) sendInfo();
             }
             Image.Plane plane = image.getPlanes()[0];
@@ -414,10 +447,12 @@ public class HostService extends Service {
                 bitmap = cropped;
             }
             // Màn hình tĩnh: lấy mẫu 16x16 điểm, giống khung trước thì
-            // bỏ qua nén/gửi (đỡ CPU + mạng + pin), chỉ gửi lại mỗi
-            // 4 giây làm nhịp sống để phía xem biết vẫn còn hình.
+            // bỏ qua nén/gửi (đỡ CPU + mạng + pin). Vẫn phải qua được
+            // mốc khung đầy đủ định kỳ ~5 giây (v11) nên điều kiện bỏ
+            // qua xét cả lastFullFrameAt.
             int hash = sampleHash(bitmap);
-            if (hash == lastFrameHash && now - lastSentFrameAt < 4000) {
+            if (hash == lastFrameHash && now - lastSentFrameAt < 4000
+                    && now - lastFullFrameAt < 5000) {
                 bitmap.recycle();
                 return;
             }
@@ -429,15 +464,8 @@ public class HostService extends Service {
                 bitmap.recycle();
                 bitmap = scaled;
             }
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            bitmap.compress(Bitmap.CompressFormat.JPEG, qualityJpeg, out);
+            sendFrameGrid(bitmap, now);
             bitmap.recycle();
-            byte[] jpeg = out.toByteArray();
-            byte[] msg = new byte[jpeg.length + 1];
-            msg[0] = 0x01;
-            System.arraycopy(jpeg, 0, msg, 1, jpeg.length);
-            ws.sendBinary(msg);
-            lastSentFrameAt = now;
         } catch (Exception ignored) {
         } finally {
             if (image != null) image.close();
@@ -457,6 +485,113 @@ public class HostService extends Service {
         return hash;
     }
 
+    private static void putU16le(byte[] b, int off, int v) {
+        b[off] = (byte) (v & 0xFF);
+        b[off + 1] = (byte) ((v >> 8) & 0xFF);
+    }
+
+    /** Băm mẫu 8x8 điểm trong một ô lưới để phát hiện ô thay đổi. */
+    private static int cellHash(Bitmap bmp, int x0, int y0, int x1, int y1) {
+        int hash = (x1 - x0) * 31 + (y1 - y0);
+        for (int gy = 0; gy < 8; gy++) {
+            int y = y0 + Math.min(y1 - y0 - 1, (gy * (y1 - y0)) / 8);
+            for (int gx = 0; gx < 8; gx++) {
+                int x = x0 + Math.min(x1 - x0 - 1, (gx * (x1 - x0)) / 8);
+                hash = hash * 31 + bmp.getPixel(x, y);
+            }
+        }
+        return hash;
+    }
+
+    /**
+     * Khung hình ô lưới (v11): chia khung đã thu nhỏ thành lưới khoảng
+     * 4x4 tới 8x6 tùy kích thước, chỉ gửi ô thay đổi dạng binary 0x05
+     * + [cols u8][rows u8][index u16 LE][x u16][y u16][w u16][h u16]
+     * [frameW u16][frameH u16] + JPEG của ô. Gửi khung đầy đủ 0x01
+     * khi: người mới vào/đổi chất lượng/đổi kích thước (needFullFrame
+     * hoặc kích thước/lưới khác khung trước), định kỳ mỗi ~5 giây, và
+     * khi quá nửa số ô đổi (gửi đầy đủ gọn hơn). Đi qua cùng
+     * WsClient.sendBinary như khung 0x01 nên mã hóa đầu-cuối giữ nguyên.
+     * Chỉ gọi từ luồng chụp.
+     */
+    private void sendFrameGrid(Bitmap bitmap, long now) {
+        int w = bitmap.getWidth(), h = bitmap.getHeight();
+        int cols = Math.max(4, Math.min(8, Math.round(w / 200f)));
+        int rows = Math.max(4, Math.min(6, Math.round(h / 200f)));
+        cols = Math.min(cols, Math.max(1, w));
+        rows = Math.min(rows, Math.max(1, h));
+        int[] hashes = new int[cols * rows];
+        for (int r = 0; r < rows; r++) {
+            int y0 = r * h / rows, y1 = (r + 1) * h / rows;
+            for (int c = 0; c < cols; c++) {
+                int x0 = c * w / cols, x1 = (c + 1) * w / cols;
+                hashes[r * cols + c] = cellHash(bitmap, x0, y0, x1, y1);
+            }
+        }
+        boolean sameGrid = lastCellHashes != null
+                && cols == lastGridCols && rows == lastGridRows
+                && w == lastSentW && h == lastSentH
+                && lastCellHashes.length == hashes.length;
+        int changed = 0;
+        if (sameGrid) {
+            for (int i = 0; i < hashes.length; i++) {
+                if (hashes[i] != lastCellHashes[i]) changed++;
+            }
+        }
+        boolean full = needFullFrame || !sameGrid
+                || now - lastFullFrameAt >= 5000
+                || changed * 2 > hashes.length;
+        if (!full && changed == 0) {
+            // Tĩnh và chưa tới mốc khung đầy đủ định kỳ: không gửi gì.
+            return;
+        }
+        if (full) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            bitmap.compress(Bitmap.CompressFormat.JPEG, qualityJpeg, out);
+            byte[] jpeg = out.toByteArray();
+            byte[] msg = new byte[jpeg.length + 1];
+            msg[0] = 0x01;
+            System.arraycopy(jpeg, 0, msg, 1, jpeg.length);
+            ws.sendBinary(msg);
+            lastFullFrameAt = now;
+            needFullFrame = false;
+        } else {
+            for (int r = 0; r < rows; r++) {
+                int y0 = r * h / rows, y1 = (r + 1) * h / rows;
+                for (int c = 0; c < cols; c++) {
+                    int idx = r * cols + c;
+                    if (hashes[idx] == lastCellHashes[idx]) continue;
+                    int x0 = c * w / cols, x1 = (c + 1) * w / cols;
+                    Bitmap cell = Bitmap.createBitmap(
+                            bitmap, x0, y0, x1 - x0, y1 - y0);
+                    ByteArrayOutputStream out = new ByteArrayOutputStream();
+                    cell.compress(Bitmap.CompressFormat.JPEG, qualityJpeg, out);
+                    cell.recycle();
+                    byte[] jpeg = out.toByteArray();
+                    byte[] msg = new byte[17 + jpeg.length];
+                    msg[0] = 0x05;
+                    msg[1] = (byte) cols;
+                    msg[2] = (byte) rows;
+                    putU16le(msg, 3, idx);
+                    putU16le(msg, 5, x0);
+                    putU16le(msg, 7, y0);
+                    putU16le(msg, 9, x1 - x0);
+                    putU16le(msg, 11, y1 - y0);
+                    putU16le(msg, 13, w);
+                    putU16le(msg, 15, h);
+                    System.arraycopy(jpeg, 0, msg, 17, jpeg.length);
+                    ws.sendBinary(msg);
+                }
+            }
+        }
+        lastCellHashes = hashes;
+        lastGridCols = cols;
+        lastGridRows = rows;
+        lastSentW = w;
+        lastSentH = h;
+        lastSentFrameAt = now;
+    }
+
     private void connectWs() {
         wsThread = new Thread(() -> {
             int backoff = 500;
@@ -471,7 +606,11 @@ public class HostService extends Service {
                     @Override public void onBinary(byte[] data) {
                         if (!peerApproved || data.length == 0) return;
                         if (data[0] == 0x02 && fileTransfer != null) {
-                            fileTransfer.handleChunk(data);
+                            if (hostProfile() == PROFILE_FULL) {
+                                fileTransfer.handleChunk(data);
+                            } else {
+                                notifyBlocked("file", "truyền file");
+                            }
                         } else if (data[0] == 0x04) {
                             queueMicAudio(data);
                         }
@@ -479,6 +618,8 @@ public class HostService extends Service {
                     @Override public void onClosed(String reason) {
                         peerOn = false;
                         peerApproved = false;
+                        needFullFrame = true;
+                        updateBorderOverlay();
                         pendingAccept = false;
                         viewers = 0;
                         stopAudio();
@@ -526,6 +667,75 @@ public class HostService extends Service {
         }
     }
 
+    /** Hồ sơ quyền hiện tại (v11); giá trị lạ coi như Toàn quyền. */
+    private int hostProfile() {
+        try {
+            int p = getSharedPreferences("dieukhienxa", MODE_PRIVATE)
+                    .getInt(KEY_HOST_PROFILE, PROFILE_FULL);
+            return (p >= PROFILE_VIEW && p <= PROFILE_FULL) ? p : PROFILE_FULL;
+        } catch (Exception e) {
+            return PROFILE_FULL;
+        }
+    }
+
+    private static String profileName(int p) {
+        switch (p) {
+            case PROFILE_VIEW: return "Chỉ xem";
+            case PROFILE_SUPPORT: return "Hỗ trợ";
+            default: return "Toàn quyền";
+        }
+    }
+
+    /**
+     * Báo cho viewer biết lệnh bị hồ sơ quyền chặn, qua chat hệ thống.
+     * Chống spam: mỗi loại lệnh tối đa một tin mỗi 10 giây (chạm/vuốt
+     * gửi liên tục không làm ngập chat).
+     */
+    private void notifyBlocked(String category, String what) {
+        long now = System.currentTimeMillis();
+        synchronized (blockNoticeAt) {
+            Long last = blockNoticeAt.get(category);
+            if (last != null && now - last < 10_000) return;
+            blockNoticeAt.put(category, now);
+        }
+        systemChat("Hồ sơ quyền \"" + profileName(hostProfile())
+                + "\" của máy kia không cho phép " + what + ".");
+    }
+
+    /** Viền màu quanh màn hình khi đang có phiên (v11); không vẽ được thì thôi. */
+    private void updateBorderOverlay() {
+        try {
+            ControlAccessibilityService svc = ControlAccessibilityService.get();
+            if (svc == null) return;
+            if (running && peerApproved) {
+                int color;
+                switch (hostProfile()) {
+                    case PROFILE_VIEW:
+                        color = android.graphics.Color.rgb(37, 99, 235); break;
+                    case PROFILE_SUPPORT:
+                        color = android.graphics.Color.rgb(234, 88, 12); break;
+                    default:
+                        color = android.graphics.Color.rgb(220, 38, 38); break;
+                }
+                svc.showBorderOverlay(color);
+            } else {
+                svc.hideBorderOverlay();
+            }
+        } catch (Exception ignored) { }
+    }
+
+    /** Báo hồ sơ quyền hạn chế cho viewer mới vào (chat hệ thống). */
+    private void announceProfile() {
+        int p = hostProfile();
+        if (p == PROFILE_VIEW) {
+            systemChat("Hồ sơ quyền: Chỉ xem — bạn xem hình/nghe tiếng/chat "
+                    + "được, không điều khiển/file/clipboard/lệnh hệ thống.");
+        } else if (p == PROFILE_SUPPORT) {
+            systemChat("Hồ sơ quyền: Hỗ trợ — bạn điều khiển + chat được, "
+                    + "không file/clipboard/lệnh hệ thống.");
+        }
+    }
+
     private synchronized void resolveAccept(boolean accept) {
         if (!pendingAccept) return;
         pendingAccept = false;
@@ -533,15 +743,18 @@ public class HostService extends Service {
             peerApproved = true;
             updateWakeLock(true);
             lastFrameHash = 0;
+            needFullFrame = true; // người mới vào: khung đầy đủ (v11)
             status = "Máy khác đang điều khiển điện thoại này ("
                     + Math.max(1, viewers) + " người xem)";
             sendJson("{\"t\":\"accepted\"}");
             sendInfo();
+            announceProfile();
         } else {
             peerApproved = false;
             status = "Đã từ chối máy xin kết nối — đang chờ kết nối (mã " + code + ")";
             sendJson("{\"t\":\"rejected\"}");
         }
+        updateBorderOverlay();
         refreshNotification();
     }
 
@@ -631,6 +844,7 @@ public class HostService extends Service {
                                         + viewers + " người xem)",
                                 Toast.LENGTH_LONG).show());
                         sendInfo();
+                        announceProfile();
                     } else if (pendingAccept) {
                         status = "Có máy xin kết nối " + viaText + " ("
                                 + viewers + " người đang chờ) — "
@@ -656,6 +870,7 @@ public class HostService extends Service {
                                         + viewers + " người xem)",
                                 Toast.LENGTH_LONG).show());
                         sendInfo();
+                        announceProfile();
                     }
                 } else {
                     peerOn = false;
@@ -675,7 +890,11 @@ public class HostService extends Service {
                     if (fileTransfer != null) fileTransfer.cancelAll();
                 }
                 updateWakeLock(peerApproved);
-                if (peerApproved) lastFrameHash = 0;
+                if (peerApproved) {
+                    lastFrameHash = 0;
+                    needFullFrame = true; // người mới vào: khung đầy đủ (v11)
+                }
+                updateBorderOverlay();
                 refreshNotification();
                 break;
             }
@@ -727,6 +946,10 @@ public class HostService extends Service {
                 break;
             case "clip": {
                 if (!peerApproved) break;
+                if (hostProfile() != PROFILE_FULL) {
+                    notifyBlocked("clip", "đồng bộ clipboard");
+                    break;
+                }
                 String clip = Json.str(json, "s");
                 if (clip != null && clipboardSync != null) clipboardSync.receive(clip);
                 break;
@@ -741,6 +964,7 @@ public class HostService extends Service {
                     qualityMaxW = 1280; qualityJpeg = 60; qualityGapMs = 83;
                 }
                 lastFrameHash = 0; // đổi chất lượng: gửi ngay khung mới
+                needFullFrame = true;
                 break;
             }
             case "ping2": {
@@ -755,6 +979,12 @@ public class HostService extends Service {
                         : "Máy khác đang điều khiển điện thoại này";
                 break;
             case "lockinput":
+                if (hostProfile() != PROFILE_FULL) {
+                    if (Json.bool(json, "on")) {
+                        notifyBlocked("sys", "khóa nhập tại máy");
+                    }
+                    break;
+                }
                 // Android không cho app thường khóa cảm ứng/phím của máy.
                 if (Json.bool(json, "on")) {
                     systemChat("Điện thoại Android không khóa được cảm ứng/phím "
@@ -763,6 +993,10 @@ public class HostService extends Service {
                 }
                 break;
             case "blank": {
+                if (Json.bool(json, "on") && hostProfile() != PROFILE_FULL) {
+                    notifyBlocked("sys", "phủ đen màn hình");
+                    break;
+                }
                 blankOn = Json.bool(json, "on");
                 ControlAccessibilityService svc = ControlAccessibilityService.get();
                 if (blankOn) {
@@ -783,6 +1017,10 @@ public class HostService extends Service {
                 break;
             }
             case "sys": {
+                if (hostProfile() != PROFILE_FULL) {
+                    notifyBlocked("sys", "lệnh hệ thống");
+                    break;
+                }
                 String a = Json.str(json, "a");
                 if ("lock".equals(a)) {
                     ControlAccessibilityService svc = ControlAccessibilityService.get();
@@ -809,17 +1047,33 @@ public class HostService extends Service {
                 break;
             }
             case "ls":
-                if (peerApproved && !viewOnly) sendLsResult(Json.str(json, "path"));
+                if (!peerApproved) break;
+                if (hostProfile() != PROFILE_FULL) {
+                    notifyBlocked("file", "duyệt file máy kia");
+                } else if (!viewOnly) sendLsResult(Json.str(json, "path"));
                 break;
             case "getfile":
-                if (peerApproved && !viewOnly) sendRemoteFile(Json.str(json, "path"));
+                if (!peerApproved) break;
+                if (hostProfile() != PROFILE_FULL) {
+                    notifyBlocked("file", "tải file từ máy kia");
+                } else if (!viewOnly) sendRemoteFile(Json.str(json, "path"));
                 break;
             case "file-begin":
             case "file-end":
             case "file-cancel":
             case "file-done":
             case "file-have":
-                if (peerApproved && fileTransfer != null) fileTransfer.handleText(json);
+                if (!peerApproved || fileTransfer == null) break;
+                if (hostProfile() != PROFILE_FULL) {
+                    // file-done/file-have là phản hồi cho file máy này gửi;
+                    // hồ sơ hạn chế chặn cả hai chiều nên bỏ qua lặng lẽ,
+                    // chỉ báo khi viewer chủ động mở truyền file.
+                    if ("file-begin".equals(t)) {
+                        notifyBlocked("file", "truyền file");
+                    }
+                    break;
+                }
+                fileTransfer.handleText(json);
                 break;
             case "err": {
                 String m = Json.str(json, "m");
@@ -829,7 +1083,12 @@ public class HostService extends Service {
             case "pong":
                 break;
             default:
-                if (peerApproved && !viewOnly) executeControl(t, json);
+                if (!peerApproved || viewOnly) break;
+                if (hostProfile() == PROFILE_VIEW) {
+                    notifyBlocked("control", "điều khiển chạm/phím/gõ chữ");
+                    break;
+                }
+                executeControl(t, json);
                 break;
         }
     }
@@ -1152,7 +1411,10 @@ public class HostService extends Service {
         peerApproved = false;
         if (clipboardSync != null) clipboardSync.stop();
         ControlAccessibilityService svc = ControlAccessibilityService.get();
-        if (svc != null) svc.hideBlankOverlay();
+        if (svc != null) {
+            svc.hideBlankOverlay();
+            svc.hideBorderOverlay();
+        }
         stopAudio();
         stopMicPlayback();
         if (fileTransfer != null) fileTransfer.cancelAll();

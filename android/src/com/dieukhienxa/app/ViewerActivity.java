@@ -18,6 +18,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.pdf.PdfDocument;
 import android.os.Build;
@@ -76,6 +77,13 @@ public class ViewerActivity extends Activity {
     private TextView roleBanner;
     private final List<Button> controlBtns = new ArrayList<>();
     private volatile Bitmap lastFrame;
+    // Đợt 6 (v11): khung ghép ô lưới 0x05 — bitmap giữ khung trước,
+    // ô thay đổi vẽ đè đúng vị trí; khung đầy đủ 0x01 vẽ đè toàn bộ.
+    // Chỉ đụng từ luồng WS (handleBinary), UI chỉ hiển thị.
+    private Bitmap composite;
+    private Canvas compositeCanvas;
+    private final AtomicBoolean frameUiPending = new AtomicBoolean(false);
+    private long lastTileCountedAt;
     private WsClient ws;
     private Thread wsThread;
     private volatile boolean stopping;
@@ -148,7 +156,6 @@ public class ViewerActivity extends Activity {
             ui.postDelayed(this, 3000);
         }
     };
-    private final AtomicBoolean decoding = new AtomicBoolean(false);
 
     // Touch state
     private float downX, downY;
@@ -769,6 +776,7 @@ public class ViewerActivity extends Activity {
             case 0x02: if (fileTransfer != null) fileTransfer.handleChunk(data); break;
             case 0x03: queueAudio(data); break;
             case 0x04: queueMicAudio(data); break;
+            case 0x05: showTile(data); break;
             default:
                 // Legacy v1 frame without type byte (raw JPEG starts 0xFF).
                 if ((data[0] & 0xFF) == 0xFF) { framesReceived++; showFrame(data, 0); }
@@ -776,22 +784,78 @@ public class ViewerActivity extends Activity {
         }
     }
 
-    private void showFrame(byte[] jpeg, int offset) {
-        if (!decoding.compareAndSet(false, true)) return; // drop frame if busy
-        Bitmap bmp = BitmapFactory.decodeByteArray(jpeg, offset, jpeg.length - offset);
-        if (bmp == null) {
-            decoding.set(false);
-            return;
+    private static int u16le(byte[] b, int off) {
+        return (b[off] & 0xFF) | ((b[off + 1] & 0xFF) << 8);
+    }
+
+    /** Đảm bảo bitmap ghép đúng kích thước khung; đổi kích thước thì tạo mới. */
+    private boolean ensureComposite(int w, int h) {
+        if (w <= 0 || h <= 0) return false;
+        if (composite == null || composite.getWidth() != w
+                || composite.getHeight() != h) {
+            composite = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            compositeCanvas = new Canvas(composite);
+            compositeCanvas.drawColor(Color.BLACK);
         }
+        return true;
+    }
+
+    /** Hiện bitmap ghép lên ImageView, gộp nhiều ô thành một lần vẽ UI. */
+    private void postFrameToUi() {
+        if (!frameUiPending.compareAndSet(false, true)) return;
+        ui.post(() -> {
+            frameUiPending.set(false);
+            Bitmap bmp = composite;
+            if (bmp != null) {
+                screen.setImageBitmap(bmp);
+                screen.invalidate();
+            }
+        });
+    }
+
+    private void showFrame(byte[] jpeg, int offset) {
+        Bitmap bmp = BitmapFactory.decodeByteArray(jpeg, offset, jpeg.length - offset);
+        if (bmp == null) return;
         // Tỉ lệ khung thật quyết định tọa độ (xoay máy kia/đổi màn hình
         // làm info cũ lệch tỉ lệ); kích thước đã co theo chất lượng vẫn
         // giữ nguyên tỉ lệ màn hình gốc.
         remoteW = bmp.getWidth(); remoteH = bmp.getHeight();
-        lastFrame = bmp; // khung mới nhất để in (v9)
-        ui.post(() -> {
-            screen.setImageBitmap(bmp);
-            decoding.set(false);
-        });
+        if (!ensureComposite(remoteW, remoteH)) return;
+        compositeCanvas.drawBitmap(bmp, 0, 0, null);
+        bmp.recycle();
+        lastFrame = composite; // khung mới nhất để in (v9)
+        postFrameToUi();
+    }
+
+    /**
+     * Ô lưới thay đổi (v11): 0x05 + [cols u8][rows u8][index u16 LE]
+     * [x u16][y u16][w u16][h u16][frameW u16][frameH u16] + JPEG ô.
+     * Ghép lên bitmap giữ khung trước đúng vị trí x/y/w/h trong khung
+     * frameW x frameH; chưa có khung nền (mất khung đầy đủ đầu) thì
+     * nền đen, khung đầy đủ định kỳ ~5 giây sẽ lấp đầy. Tọa độ chạm/
+     * thu phóng theo remoteW/remoteH = frameW/frameH như khung đầy đủ.
+     */
+    private void showTile(byte[] data) {
+        if (data.length < 18) return; // 17 byte tiêu đề + ít nhất 1 byte JPEG
+        int x = u16le(data, 5), y = u16le(data, 7);
+        int w = u16le(data, 9), h = u16le(data, 11);
+        int frameW = u16le(data, 13), frameH = u16le(data, 15);
+        if (w <= 0 || h <= 0 || !ensureComposite(frameW, frameH)) return;
+        Bitmap tile = BitmapFactory.decodeByteArray(data, 17, data.length - 17);
+        if (tile == null) return;
+        remoteW = frameW; remoteH = frameH;
+        compositeCanvas.drawBitmap(tile, null,
+                new Rect(x, y, x + w, y + h), null);
+        tile.recycle();
+        lastFrame = composite;
+        // Nhiều ô của cùng một khung đến sát nhau: chỉ đếm ~1 khung
+        // mỗi 40ms cho bộ đo fps/chất lượng tự động khỏi phồng số.
+        long now = System.currentTimeMillis();
+        if (now - lastTileCountedAt >= 40) {
+            lastTileCountedAt = now;
+            framesReceived++;
+        }
+        postFrameToUi();
     }
 
     private void setStatus(String s) {

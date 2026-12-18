@@ -228,3 +228,8 @@ Phiên bản đang chạy hiện ngay ở đầu cửa sổ chương trình và 
 - Kết nối lại tức thì: chờ nối lại bắt đầu 0,5 giây, tối đa 15 giây; phiên từng sống tốt hoặc máy vừa thức dậy sau khi ngủ thì nối lại ngay, giữ mã cố định.
 - Tọa độ chuột theo DPI từng màn hình, phím mũi tên/Delete/Home/End/PageUp/PageDown gửi đúng phím mở rộng, Ctrl/Alt kèm chữ không phân biệt hoa thường, thêm cuộn ngang.
 - Console gọn: mở lên chỉ hiện mã, mật khẩu, link, trạng thái và gợi ý lệnh help.
+
+## Bản 10.0 — học từ đối thủ (giao thức v11)
+- Khung hình ô lưới: chỉ gửi ô thay đổi (binary 0x05, lưới 4x4–8x6 tùy kích thước), khung đầy đủ khi người mới vào, đổi màn hình, đổi chất lượng và mỗi ~5 giây; màn hình tĩnh gần như không tốn băng thông. Chất lượng tự động theo mạng giữ nguyên.
+- Hồ sơ quyền host: lệnh `quyen xem|hotro|toanquyen` — Chỉ xem (không điều khiển/file/clipboard/hệ thống), Hỗ trợ (điều khiển + chat), Toàn quyền (mặc định). Lưu trong cấu hình, áp dụng ngay cả phiên đang chạy. Miễn phí, không giới hạn thời gian phiên.
+- Viền xanh quanh màn hình khi đang có người xem/điều khiển, ẩn khi mọi người ngắt; viền loại khỏi hình chụp nếu Windows hỗ trợ.

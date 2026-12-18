@@ -31,6 +31,8 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
@@ -41,6 +43,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.HttpURLConnection;
@@ -48,6 +51,8 @@ import java.net.InetAddress;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
+import java.util.HashMap;
+import java.util.Map;
 
 public class MainActivity extends Activity {
 
@@ -91,6 +96,10 @@ public class MainActivity extends Activity {
     private static final String KEY_ASK_ACCEPT = "ask_accept";
     private static final String KEY_ADDRESS_BOOK = "address_book";
     private static final String KEY_WOL_MAC = "wol_mac";
+    // Đợt 6 (v11): trạng thái online danh bạ (mã -> online), kiểm tra
+    // nền qua POST /api/online khi mở màn hình chính/đổi danh bạ.
+    private final Map<String, Boolean> onlineMap = new HashMap<>();
+    private long lastOnlineCheckAt;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -103,6 +112,7 @@ public class MainActivity extends Activity {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 7);
         }
         ui.post(statusTicker);
+        checkAddressBookOnline();
         checkUpdate(true); // kiểm tra lặng lẽ, chỉ báo khi có bản mới
     }
 
@@ -254,7 +264,10 @@ public class MainActivity extends Activity {
         root.addView(viewerSection);
 
         // ---- Host section ----
-        hostSection.addView(label("Cho máy khác điều khiển điện thoại này", 17, true), lp(18));
+        hostSection.addView(label("Máy của tôi", 17, true), lp(18));
+        hostSection.addView(label("Cho máy khác điều khiển điện thoại này. "
+                + "Miễn phí hoàn toàn · Không giới hạn thời gian phiên",
+                13, false), lp(2));
 
         codeView = label("", 38, true);
         codeView.setGravity(Gravity.CENTER);
@@ -373,6 +386,38 @@ public class MainActivity extends Activity {
         fixedSection.addView(askSwitch, lp(8));
         fixedSection.addView(label("Android vẫn bắt xác nhận chia sẻ màn hình "
                 + "mỗi lần Bắt đầu.", 12, false), lp(4));
+
+        // Đợt 6 (v11): hồ sơ quyền cho người kết nối vào máy này.
+        fixedSection.addView(label("Hồ sơ quyền cho người kết nối", 15, true), lp(14));
+        RadioGroup profileGroup = new RadioGroup(this);
+        profileGroup.setOrientation(RadioGroup.VERTICAL);
+        String[] profileNames = {"Chỉ xem", "Hỗ trợ", "Toàn quyền"};
+        for (int i = 0; i < profileNames.length; i++) {
+            RadioButton rb = new RadioButton(this);
+            rb.setText(profileNames[i]);
+            rb.setTextSize(15);
+            rb.setId(i + 1); // id = hồ sơ + 1 (0 là id không hợp lệ)
+            profileGroup.addView(rb);
+        }
+        int curProfile = prefs().getInt(HostService.KEY_HOST_PROFILE,
+                HostService.PROFILE_FULL);
+        if (curProfile < HostService.PROFILE_VIEW
+                || curProfile > HostService.PROFILE_FULL) {
+            curProfile = HostService.PROFILE_FULL;
+        }
+        profileGroup.check(curProfile + 1);
+        TextView profileDesc = label("", 12, false);
+        profileDesc.setText(profileDescription(curProfile));
+        profileGroup.setOnCheckedChangeListener((group, checkedId) -> {
+            int profile = checkedId - 1;
+            prefs().edit().putInt(HostService.KEY_HOST_PROFILE, profile).apply();
+            profileDesc.setText(profileDescription(profile));
+            HostService.refreshProfileUi();
+            toast("Hồ sơ quyền: " + profileNames[profile]
+                    + " (áp dụng ngay, kể cả phiên đang chạy)");
+        });
+        fixedSection.addView(profileGroup, lp(4));
+        fixedSection.addView(profileDesc, lp(2));
 
         newCodeBtn = button("Đổi mã mới");
         newCodeBtn.setOnClickListener(v -> {
@@ -509,7 +554,7 @@ public class MainActivity extends Activity {
         hostSection.addView(hostChatBox);
 
         // ---- Viewer section ----
-        viewerSection.addView(label("Điều khiển máy khác", 17, true), lp(24));
+        viewerSection.addView(label("Hỗ trợ người khác / Điều khiển máy khác", 17, true), lp(24));
 
         codeInput = new EditText(this);
         codeInput.setHint("Mã 6 số hoặc dán link mời một lần");
@@ -669,6 +714,72 @@ public class MainActivity extends Activity {
         return null;
     }
 
+    private static String profileDescription(int profile) {
+        switch (profile) {
+            case HostService.PROFILE_VIEW:
+                return "Người kia chỉ xem hình/nghe tiếng/chat — không điều "
+                        + "khiển, file, clipboard, lệnh hệ thống.";
+            case HostService.PROFILE_SUPPORT:
+                return "Người kia điều khiển + chat được — không file, "
+                        + "clipboard, lệnh hệ thống.";
+            default:
+                return "Người kia dùng mọi chức năng như hiện tại.";
+        }
+    }
+
+    /**
+     * Danh bạ online (v11): hỏi máy chủ từng máy đã lưu có đang chờ
+     * kết nối không, trên luồng nền, không chặn giao diện. Lỗi mạng/
+     * offline thì hiện ⚪. Gọi khi mở màn hình chính và khi danh bạ đổi.
+     */
+    private void checkAddressBookOnline() {
+        String cur = prefs().getString(KEY_ADDRESS_BOOK, "");
+        if (cur.isEmpty()) return;
+        lastOnlineCheckAt = System.currentTimeMillis();
+        new Thread(() -> {
+            for (String line : cur.split("\n")) {
+                String[] parts = line.split("\t", -1);
+                if (parts.length != 3) continue;
+                boolean online = queryOnline(parts[1], parts[2]);
+                synchronized (onlineMap) {
+                    onlineMap.put(parts[1], online);
+                }
+                ui.post(this::rebuildAddressBook);
+            }
+        }, "dkx-online").start();
+    }
+
+    private boolean queryOnline(String code, String pass) {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL("https://" + HostService.SERVER_HOST
+                    + "/api/online").openConnection();
+            c.setConnectTimeout(5000);
+            c.setReadTimeout(5000);
+            c.setRequestMethod("POST");
+            c.setDoOutput(true);
+            c.setRequestProperty("Content-Type", "application/json");
+            c.setRequestProperty("User-Agent", "DieuKhienXa-Android");
+            String body = "{\"code\":\"" + Json.esc(code)
+                    + "\",\"pass\":\"" + Json.esc(pass) + "\"}";
+            try (OutputStream out = c.getOutputStream()) {
+                out.write(body.getBytes(StandardCharsets.UTF_8));
+            }
+            if (c.getResponseCode() != 200) return false;
+            StringBuilder sb = new StringBuilder();
+            try (BufferedReader r = new BufferedReader(new InputStreamReader(
+                    c.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = r.readLine()) != null) sb.append(line);
+            }
+            return Json.bool(sb.toString(), "online");
+        } catch (Exception e) {
+            return false;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
     // ---- Danh bạ thiết bị (lưu cục bộ: tên \t mã \t mật khẩu mỗi dòng) ----
     private void saveAddress() {
         String name = addrNameInput.getText().toString()
@@ -699,6 +810,7 @@ public class MainActivity extends Activity {
         prefs().edit().putString(KEY_ADDRESS_BOOK, sb.toString()).apply();
         addrNameInput.setText("");
         rebuildAddressBook();
+        checkAddressBookOnline();
         toast("Đã lưu vào danh bạ: " + name);
     }
 
@@ -715,7 +827,12 @@ public class MainActivity extends Activity {
             if (parts.length != 3) continue;
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
-            Button entry = button(parts[0] + "  (mã " + parts[1] + ")");
+            Boolean online;
+            synchronized (onlineMap) {
+                online = onlineMap.get(parts[1]);
+            }
+            Button entry = button((Boolean.TRUE.equals(online) ? "🟢 " : "⚪ ")
+                    + parts[0] + "  (mã " + parts[1] + ")");
             entry.setOnClickListener(v -> {
                 codeInput.setText(parts[1]);
                 passInput.setText(parts[2]);
@@ -738,7 +855,11 @@ public class MainActivity extends Activity {
                     sb.append(l);
                 }
                 prefs().edit().putString(KEY_ADDRESS_BOOK, sb.toString()).apply();
+                synchronized (onlineMap) {
+                    onlineMap.remove(parts[1]);
+                }
                 rebuildAddressBook();
+                checkAddressBookOnline();
                 toast("Đã xóa khỏi danh bạ: " + parts[0]);
             });
             row.addView(del);
@@ -854,6 +975,14 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc);
         else startService(svc);
         toast("Đang chia sẻ — đọc mã cho máy kia");
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (System.currentTimeMillis() - lastOnlineCheckAt > 20_000) {
+            checkAddressBookOnline();
+        }
     }
 
     private final Runnable statusTicker = new Runnable() {

@@ -15,10 +15,11 @@ import (
 const configFileName = "dieu-khien-xa.ini"
 
 type fixedConfig struct {
-	code string
-	pass string
-	ask  bool   // hỏi chấp nhận trước khi cho điều khiển (v6)
-	path string // nơi file cấu hình đang nằm
+	code    string
+	pass    string
+	ask     bool   // hỏi chấp nhận trước khi cho điều khiển (v6)
+	profile int32  // hồ sơ quyền host (v11): xem/hotro/toanquyen
+	path    string // nơi file cấu hình đang nằm
 }
 
 func isDigits(s string) bool {
@@ -73,7 +74,7 @@ func loadFixedConfig() (*fixedConfig, error) {
 		if err != nil {
 			continue // không có file ở vị trí này, thử vị trí tiếp theo
 		}
-		cfg := &fixedConfig{path: path}
+		cfg := &fixedConfig{path: path, profile: profileFull}
 		for _, line := range strings.Split(string(data), "\n") {
 			line = strings.TrimSpace(line)
 			if line == "" || strings.HasPrefix(line, ";") || strings.HasPrefix(line, "#") {
@@ -91,6 +92,10 @@ func loadFixedConfig() (*fixedConfig, error) {
 			case "hoi":
 				v := strings.TrimSpace(value)
 				cfg.ask = v == "1" || strings.EqualFold(v, "true")
+			case "quyen":
+				if pr, ok := parseProfile(strings.ToLower(strings.TrimSpace(value))); ok {
+					cfg.profile = pr
+				}
 			}
 		}
 		if cfg.code == "" && cfg.pass == "" {
@@ -120,7 +125,8 @@ func saveFixedConfig(code, pass string) (string, error) {
 	content := "; Dieu Khien Xa - ma co dinh\r\n" +
 		"code=" + code + "\r\n" +
 		"pass=" + pass + "\r\n" +
-		"hoi=" + hoi + "\r\n"
+		"hoi=" + hoi + "\r\n" +
+		"quyen=" + profileKey(hostProfile.Load()) + "\r\n"
 	var lastErr error
 	for _, path := range configCandidates() {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -179,7 +185,47 @@ func saveAskConfig(on bool) error {
 	if on {
 		hoi = "1"
 	}
-	content := "; Dieu Khien Xa\r\nhoi=" + hoi + "\r\n"
+	content := "; Dieu Khien Xa\r\nhoi=" + hoi + "\r\nquyen=" + profileKey(hostProfile.Load()) + "\r\n"
+	var lastErr error
+	for _, path := range configCandidates() {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			lastErr = err
+			continue
+		}
+		tmp := path + ".tmp"
+		if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
+			lastErr = err
+			continue
+		}
+		if err := os.Rename(tmp, path); err != nil {
+			_ = os.Remove(path)
+			if err := os.Rename(tmp, path); err != nil {
+				lastErr = err
+				_ = os.Remove(tmp)
+				continue
+			}
+		}
+		return nil
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("không xác định được nơi lưu cấu hình")
+	}
+	return lastErr
+}
+
+// saveProfileConfig lưu hồ sơ quyền host, giữ mã cố định và cài đặt hoi.
+func saveProfileConfig(p int32) error {
+	hostProfile.Store(p)
+	code, pass, fixed, _ := snapshotCreds()
+	if fixed {
+		_, err := saveFixedConfig(code, pass)
+		return err
+	}
+	hoi := "0"
+	if askAccept.Load() {
+		hoi = "1"
+	}
+	content := "; Dieu Khien Xa\r\nhoi=" + hoi + "\r\nquyen=" + profileKey(p) + "\r\n"
 	var lastErr error
 	for _, path := range configCandidates() {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
