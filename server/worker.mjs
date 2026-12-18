@@ -71,8 +71,8 @@ const PAGE = `<!DOCTYPE html>
     <div id="peerInfo"></div>
   </div>
 
-  <div id="screenWrap">
-    <div id="placeholder">Màn hình máy kia sẽ hiện ở đây.<br>Chạm hoặc click để bấm, kéo để vuốt / kéo thả, lăn chuột để cuộn.</div>
+  <div id="screenWrap" tabindex="0">
+    <div id="placeholder">Màn hình máy kia sẽ hiện ở đây.<br>Di chuột là con trỏ máy kia đi theo, click/kéo/lăn chuột như dùng trực tiếp. Click vào màn hình rồi gõ bàn phím trực tiếp.</div>
     <img id="screen" alt="Màn hình máy được điều khiển" draggable="false">
   </div>
 
@@ -149,6 +149,7 @@ const PAGE = `<!DOCTYPE html>
     var proto = location.protocol === "https:" ? "wss:" : "ws:";
     var url = proto + "//" + location.host + "/ws?role=viewer&code=" + code + "&pass=" + pass;
     setStatus("Đang kết nối tới máy " + code + "…", "wait");
+    if (document.activeElement) document.activeElement.blur();
     ws = new WebSocket(url);
     ws.binaryType = "arraybuffer";
     ws.onopen = function () {
@@ -243,12 +244,29 @@ const PAGE = `<!DOCTYPE html>
   wrap.addEventListener("pointerdown", function (e) {
     if (!connected || img.style.display === "none") return;
     var p = posOf(e); if (!p) return;
+    if (document.activeElement) document.activeElement.blur();
+    wrap.focus();
     wrap.setPointerCapture(e.pointerId);
+    if (e.pointerType === "mouse" && e.button === 1) {
+      send({ t: "move", x: p.x, y: p.y });
+      send({ t: "btn", b: "middle" });
+      e.preventDefault(); return;
+    }
+    if (e.pointerType === "mouse" && e.button === 2) { e.preventDefault(); return; }
     drag = { id: e.pointerId, x0: p.x, y0: p.y, x: p.x, y: p.y, t0: Date.now(),
-             sentDown: false, moved: false, lastMove: 0 };
+             sentDown: false, moved: false, lastMove: 0, mouse: e.pointerType === "mouse" };
+    if (drag.mouse) { send({ t: "down", x: p.x, y: p.y }); drag.sentDown = true; }
     e.preventDefault();
   });
+  var lastHover = 0;
   wrap.addEventListener("pointermove", function (e) {
+    if (!drag && e.pointerType === "mouse" && connected && img.style.display !== "none") {
+      if (Date.now() - lastHover > 50) {
+        lastHover = Date.now();
+        var hp = posOf(e); if (hp) send({ t: "move", x: hp.x, y: hp.y });
+      }
+      return;
+    }
     if (!drag || e.pointerId !== drag.id) return;
     var p = posOf(e); if (!p) return;
     drag.x = p.x; drag.y = p.y;
@@ -259,7 +277,7 @@ const PAGE = `<!DOCTYPE html>
       send({ t: "down", x: drag.x0, y: drag.y0 });
       drag.sentDown = true;
     }
-    if (drag.sentDown && Date.now() - drag.lastMove > 40) {
+    if (drag.sentDown && Date.now() - drag.lastMove > (drag.mouse ? 30 : 40)) {
       drag.lastMove = Date.now();
       send({ t: "move", x: p.x, y: p.y });
     }
@@ -299,6 +317,7 @@ const PAGE = `<!DOCTYPE html>
     e.preventDefault();
     if (!connected || Date.now() - lastWheel < 90) return;
     lastWheel = Date.now();
+    var wp = posOf(e); if (wp) send({ t: "move", x: wp.x, y: wp.y });
     send({ t: "btn", b: e.deltaY < 0 ? "scrollup" : "scrolldown" });
   }, { passive: false });
 
@@ -349,11 +368,12 @@ const PAGE = `<!DOCTYPE html>
       "ArrowLeft", "ArrowRight", "Delete", "Home", "End", "PageUp", "PageDown"];
     if (special.indexOf(e.key) >= 0 || /^F\\d{1,2}$/.test(e.key)) {
       e.preventDefault(); send({ t: "key", k: e.key });
-    } else if ((e.ctrlKey || e.metaKey) && ["c", "v", "a"].indexOf(e.key.toLowerCase()) >= 0) {
+    } else if ((e.ctrlKey || e.metaKey) && e.key.length === 1) {
       e.preventDefault(); send({ t: "key", k: "ctrl+" + e.key.toLowerCase() });
     } else if (e.altKey && e.key === "Tab") {
       e.preventDefault(); send({ t: "key", k: "alt+Tab" });
     } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (e.key === " ") e.preventDefault();
       send({ t: "text", s: e.key });
     }
   });

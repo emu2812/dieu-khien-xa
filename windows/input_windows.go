@@ -203,6 +203,10 @@ func doKey(k string) {
 		pressVK(0x5B)
 		return
 	}
+	if strings.HasPrefix(k, "ctrl+") && len(k) == 6 {
+		comboVK(0x11, uint16(strings.ToUpper(k[5:])[0]))
+		return
+	}
 	if vk, ok := vkMap[k]; ok {
 		pressVK(vk)
 	}
