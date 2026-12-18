@@ -860,7 +860,7 @@ public class ViewerActivity extends Activity {
                         }
                         PrintDocumentInfo info = new PrintDocumentInfo.Builder(
                                 "dieu-khien-xa-man-hinh.pdf")
-                                .setContentType(PrintDocumentInfo.CONTENT_TYPE_PHOTO)
+                                .setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT)
                                 .setPageCount(1)
                                 .build();
                         callback.onLayoutFinished(info, true);
