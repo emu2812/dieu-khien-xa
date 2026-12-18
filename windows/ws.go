@@ -202,6 +202,13 @@ func (c *wsConn) writeText(s string) error {
 	return c.writeFrame(opText, []byte(s))
 }
 
+// writeTextPlain gửi tin text dạng thường, không bọc mã hóa kể cả khi
+// mã hóa đầu-cuối đang bật. Dùng cho tin gửi máy chủ xử lý (v9: invite,
+// history — máy chủ chặn lại, không relay, nên phải đọc được nội dung).
+func (c *wsConn) writeTextPlain(s string) error {
+	return c.writeFrame(opText, []byte(s))
+}
+
 // writeBinary gửi tin binary; khi mã hóa đã bật, bọc thành 0xEE+nonce+ciphertext.
 func (c *wsConn) writeBinary(b []byte) error {
 	if c.encOn.Load() && c.gcm != nil {

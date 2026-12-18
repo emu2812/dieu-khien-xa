@@ -117,3 +117,32 @@ thì ký bằng khóa cố định để cài đè bản cũ; không có secret 
 - **Wake-on-LAN**: mục C ở màn hình chính, nhập địa chỉ MAC (app nhớ
   lại), bấm Đánh thức gửi magic packet UDP broadcast cổng 9 ba lần.
   Cần cùng mạng LAN và máy tính đã bật Wake-on-LAN.
+
+## Đợt 4 (v9, versionCode 10, app 9.0)
+- **Nhiều người xem/trình chiếu**: tối đa 8 viewer cùng phòng, người vào
+  đầu điều khiển, người sau chỉ xem. Phía chia sẻ hiện số người đang xem
+  (màn hình chính + thông báo) và báo khi có người vào kèm cách vào
+  (trực tiếp mã + mật khẩu hay qua link mời). Phía xem hiện banner vai
+  trò rõ ràng: "🎮 Bạn đang điều khiển" hoặc "👁 CHỈ XEM" kèm số người
+  xem; chỉ-xem bị khóa chạm/vuốt, mọi nút điều khiển, gửi file/thư mục,
+  micro, duyệt file, gõ chữ, clipboard (chat vẫn gửi được dạng thường
+  theo giao thức, thu phóng/xoay/in vẫn dùng được). Người điều khiển rời
+  đi thì người xem vào sớm nhất được thăng quyền: app mở khóa và báo rõ.
+- **Link hỗ trợ một lần**: khi đang chia sẻ, bấm "🔗 Tạo link hỗ trợ một
+  lần" (tin `invite` gửi dạng thường để máy chủ chặn lại kể cả khi mã
+  hóa đang bật), nhận link thì hiện hộp thoại kèm hạn dùng, nút Sao
+  chép và Chia sẻ. Người nhận mở link bằng trình duyệt là vào ngay
+  không cần cài app/mã/mật khẩu; link dùng một lần trong 30 phút.
+- **Vào bằng link mời trong app**: dán link mời (hoặc token dạng
+  `mã-10kýtự`) vào ô mã ở mục B rồi bấm Kết nối, không cần mật khẩu.
+  Mật khẩu máy chủ trả trong `invite-ok` chỉ dùng suy khóa mã hóa trong
+  bộ nhớ, không hiện/không lưu. Đứt kết nối thì app báo cần xin link
+  mới, không tự kết nối lại bằng link cũ.
+- **Lịch sử kết nối**: khi đang chia sẻ, bấm "🕘 Lịch sử kết nối" (tin
+  `history` dạng thường), app hiện hộp thoại tối đa 50 sự kiện gần nhất
+  của mã (giờ + sự kiện tiếng Việt + cách vào + số người xem; máy chủ
+  không lưu IP/mật khẩu/nội dung). Chỉ phía chia sẻ xem được.
+- **In từ xa**: phía xem có nút "🖨 In màn hình hiện tại" in khung hình
+  đang hiển thị qua PrintManager của Android (chọn máy in/lưu PDF như
+  in tài liệu thường; chỉ-xem cũng in được). Chia sẻ máy in thật
+  (driver) không làm được trên Android không root.

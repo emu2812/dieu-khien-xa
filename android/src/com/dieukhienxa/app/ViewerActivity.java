@@ -16,11 +16,21 @@ import android.media.AudioTrack;
 import android.net.Uri;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.RectF;
+import android.graphics.pdf.PdfDocument;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.CancellationSignal;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.ParcelFileDescriptor;
+import android.print.PageRange;
+import android.print.PrintAttributes;
+import android.print.PrintDocumentAdapter;
+import android.print.PrintDocumentInfo;
+import android.print.PrintManager;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -54,6 +64,18 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class ViewerActivity extends Activity {
 
     private String code, pass;
+    // Đợt 4 (v9): vào bằng link mời một lần (không có pass; pass chỉ
+    // nhận qua invite-ok để suy khóa trong bộ nhớ, không hiện/lưu).
+    private String invite;
+    // Vai trò nhiều người xem: người vào đầu điều khiển, người sau chỉ xem.
+    private volatile boolean control = true;
+    private volatile boolean roleKnown;
+    private volatile int viewersCount;
+    private volatile boolean remoteEnc;
+    private volatile boolean encOnSent;
+    private TextView roleBanner;
+    private final List<Button> controlBtns = new ArrayList<>();
+    private volatile Bitmap lastFrame;
     private WsClient ws;
     private Thread wsThread;
     private volatile boolean stopping;
@@ -123,7 +145,7 @@ public class ViewerActivity extends Activity {
     private boolean holdMode;
     private boolean movedFar;
     private final Runnable holdChecker = () -> {
-        if (!holdMode && !movedFar) {
+        if (control && !holdMode && !movedFar) {
             holdMode = true;
             sendDown(downX, downY);
         }
@@ -135,14 +157,18 @@ public class ViewerActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         code = getIntent().getStringExtra("code");
         pass = getIntent().getStringExtra("pass");
+        invite = getIntent().getStringExtra("invite");
         fileTransfer = new FileTransfer(this, new FileTransfer.Sender() {
             @Override public boolean sendText(String json) {
+                // Chỉ-xem bị máy chủ chặn file: không gửi gì lên host.
+                if (!control) return false;
                 WsClient c = ws;
                 if (c == null || !c.isOpen()) return false;
                 c.sendText(json);
                 return true;
             }
             @Override public boolean sendBinary(byte[] data) {
+                if (!control) return false;
                 WsClient c = ws;
                 if (c == null || !c.isOpen()) return false;
                 c.sendBinary(data);
@@ -150,7 +176,7 @@ public class ViewerActivity extends Activity {
             }
         }, s -> ui.post(() -> fileStatusView.setText(s)));
         clipboardSync = new ClipboardSync(this, new ClipboardSync.Sender() {
-            @Override public boolean connected() { return peerOn; }
+            @Override public boolean connected() { return peerOn && control; }
             @Override public void sendText(String json) { send(json); }
         });
         clipboardSync.start();
@@ -171,6 +197,13 @@ public class ViewerActivity extends Activity {
         return b;
     }
 
+    /** Nút điều khiển máy kia: bị khóa khi chỉ-xem (v9). */
+    private Button ctrlBtn(String s, View.OnClickListener l) {
+        Button b = smallBtn(s, l);
+        controlBtns.add(b);
+        return b;
+    }
+
     private void buildUi() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -180,8 +213,18 @@ public class ViewerActivity extends Activity {
         statusView.setTextColor(Color.WHITE);
         statusView.setTextSize(14);
         statusView.setPadding(24, 16, 24, 8);
-        statusView.setText("Đang kết nối mã " + code + "…");
+        statusView.setText(invite != null
+                ? "Đang vào bằng link mời một lần (mã " + code + ")…"
+                : "Đang kết nối mã " + code + "…");
         root.addView(statusView);
+
+        // Đợt 4 (v9): banner vai trò — chỉ-xem phải hiện thật rõ.
+        roleBanner = new TextView(this);
+        roleBanner.setTextSize(16);
+        roleBanner.setGravity(Gravity.CENTER);
+        roleBanner.setPadding(24, 14, 24, 14);
+        roleBanner.setVisibility(View.GONE);
+        root.addView(roleBanner);
 
         FrameLayout frame = new FrameLayout(this);
         LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(
@@ -197,12 +240,12 @@ public class ViewerActivity extends Activity {
         screen.setOnTouchListener(this::onScreenTouch);
 
         LinearLayout row1 = new LinearLayout(this);
-        row1.addView(smallBtn("◀ Back", v -> sendBtn("back")));
-        row1.addView(smallBtn("⌂ Home", v -> sendBtn("home")));
-        row1.addView(smallBtn("▣ Gần đây", v -> sendBtn("recents")));
-        row1.addView(smallBtn("Chuột phải", v -> sendBtn("right")));
-        row1.addView(smallBtn("Cuộn ↑", v -> sendBtn("scrollup")));
-        row1.addView(smallBtn("Cuộn ↓", v -> sendBtn("scrolldown")));
+        row1.addView(ctrlBtn("◀ Back", v -> sendBtn("back")));
+        row1.addView(ctrlBtn("⌂ Home", v -> sendBtn("home")));
+        row1.addView(ctrlBtn("▣ Gần đây", v -> sendBtn("recents")));
+        row1.addView(ctrlBtn("Chuột phải", v -> sendBtn("right")));
+        row1.addView(ctrlBtn("Cuộn ↑", v -> sendBtn("scrollup")));
+        row1.addView(ctrlBtn("Cuộn ↓", v -> sendBtn("scrolldown")));
         root.addView(row1);
 
         LinearLayout row2 = new LinearLayout(this);
@@ -214,20 +257,20 @@ public class ViewerActivity extends Activity {
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 3f);
         textInput.setLayoutParams(tp);
         row2.addView(textInput);
-        row2.addView(smallBtn("Gửi chữ", v -> {
+        row2.addView(ctrlBtn("Gửi chữ", v -> {
             String s = textInput.getText().toString();
             if (!s.isEmpty()) {
                 send("{\"t\":\"text\",\"s\":\"" + Json.esc(s) + "\"}");
                 textInput.setText("");
             }
         }));
-        row2.addView(smallBtn("Enter", v -> sendKey("Enter")));
-        row2.addView(smallBtn("⌫", v -> sendKey("Backspace")));
+        row2.addView(ctrlBtn("Enter", v -> sendKey("Enter")));
+        row2.addView(ctrlBtn("⌫", v -> sendKey("Backspace")));
         root.addView(row2);
 
         LinearLayout row3 = new LinearLayout(this);
-        row3.addView(smallBtn("📁 Gửi file", v -> pickFile()));
-        audioBtn = smallBtn("🔊 Bật tiếng", v -> toggleAudio());
+        row3.addView(ctrlBtn("📁 Gửi file", v -> pickFile()));
+        audioBtn = ctrlBtn("🔊 Bật tiếng", v -> toggleAudio());
         row3.addView(audioBtn);
         latencyView = new TextView(this);
         latencyView.setTextColor(Color.rgb(147, 197, 253));
@@ -240,22 +283,22 @@ public class ViewerActivity extends Activity {
         root.addView(row3);
 
         LinearLayout row4 = new LinearLayout(this);
-        qualityBtn = smallBtn("Chất lượng: Tự động", v -> cycleQuality());
+        qualityBtn = ctrlBtn("Chất lượng: Tự động", v -> cycleQuality());
         row4.addView(qualityBtn);
-        viewOnlyBtn = smallBtn("👁 Chỉ xem: Tắt", v -> {
+        viewOnlyBtn = ctrlBtn("👁 Chỉ xem: Tắt", v -> {
             viewOnlyOn = !viewOnlyOn;
             send("{\"t\":\"viewonly\",\"on\":" + viewOnlyOn + "}");
             viewOnlyBtn.setText(viewOnlyOn ? "👁 Chỉ xem: BẬT" : "👁 Chỉ xem: Tắt");
         });
         row4.addView(viewOnlyBtn);
-        lockInputBtn = smallBtn("Khóa nhập máy kia: Tắt", v -> {
+        lockInputBtn = ctrlBtn("Khóa nhập máy kia: Tắt", v -> {
             lockInputOn = !lockInputOn;
             send("{\"t\":\"lockinput\",\"on\":" + lockInputOn + "}");
             lockInputBtn.setText(lockInputOn
                     ? "Khóa nhập máy kia: BẬT" : "Khóa nhập máy kia: Tắt");
         });
         row4.addView(lockInputBtn);
-        blankBtn = smallBtn("Màn hình đen: Tắt", v -> {
+        blankBtn = ctrlBtn("Màn hình đen: Tắt", v -> {
             blankOn = !blankOn;
             send("{\"t\":\"blank\",\"on\":" + blankOn + "}");
             blankBtn.setText(blankOn ? "Màn hình đen: BẬT" : "Màn hình đen: Tắt");
@@ -264,11 +307,11 @@ public class ViewerActivity extends Activity {
         root.addView(row4);
 
         LinearLayout row5 = new LinearLayout(this);
-        row5.addView(smallBtn("🔒 Khóa máy kia", v -> confirmSys("lock",
+        row5.addView(ctrlBtn("🔒 Khóa máy kia", v -> confirmSys("lock",
                 "Khóa màn hình máy kia?")));
-        row5.addView(smallBtn("Khởi động lại máy kia", v -> confirmSys("restart",
+        row5.addView(ctrlBtn("Khởi động lại máy kia", v -> confirmSys("restart",
                 "Khởi động lại máy kia? Phiên điều khiển sẽ ngắt.")));
-        row5.addView(smallBtn("Tắt máy kia", v -> confirmSys("shutdown",
+        row5.addView(ctrlBtn("Tắt máy kia", v -> confirmSys("shutdown",
                 "Tắt máy kia? Phiên điều khiển sẽ ngắt.")));
         root.addView(row5);
 
@@ -277,16 +320,17 @@ public class ViewerActivity extends Activity {
         row6.addView(zoomBtn);
         rotateBtn = smallBtn("🔄 Xoay ngang", v -> toggleRotate());
         row6.addView(rotateBtn);
-        micBtn = smallBtn("🎤 Bật micro", v -> toggleMic());
+        micBtn = ctrlBtn("🎤 Bật micro", v -> toggleMic());
         row6.addView(micBtn);
-        screenBtn = smallBtn("🖥 Màn hình 1/1", v -> cycleScreen());
+        screenBtn = ctrlBtn("🖥 Màn hình 1/1", v -> cycleScreen());
         screenBtn.setEnabled(false);
         row6.addView(screenBtn);
-        row6.addView(smallBtn("🗂 Gửi thư mục", v -> pickFolder()));
+        row6.addView(ctrlBtn("🗂 Gửi thư mục", v -> pickFolder()));
         root.addView(row6);
 
         LinearLayout row7 = new LinearLayout(this);
-        row7.addView(smallBtn("🗂 Duyệt file máy kia", v -> openBrowser()));
+        row7.addView(ctrlBtn("🗂 Duyệt file máy kia", v -> openBrowser()));
+        row7.addView(smallBtn("🖨 In màn hình hiện tại", v -> printFrame()));
         root.addView(row7);
 
         chatLogView = new TextView(this);
@@ -324,13 +368,26 @@ public class ViewerActivity extends Activity {
     // ---------- connection ----------
 
     private void connectLoop() {
+        if (invite == null && (pass == null || pass.isEmpty())) {
+            // Mở lại từ thông báo sau khi phiên link mời đã mất:
+            // không còn token/mật khẩu, phải xin link mới.
+            setStatus("Phiên link mời đã kết thúc — hãy xin link mới "
+                    + "rồi dán vào ô mã ở màn hình chính");
+            return;
+        }
         wsThread = new Thread(() -> {
             int backoff = 2000;
             while (!stopping) {
-                String path = "/ws?role=viewer&code=" + code + "&pass=" + pass;
+                // v9: vào bằng link mời thì gửi invite=<token>, không
+                // cần pass; máy chủ trả invite-ok để suy khóa mã hóa.
+                String path = invite != null
+                        ? "/ws?role=viewer&code=" + code + "&invite=" + invite
+                        : "/ws?role=viewer&code=" + code + "&pass=" + pass;
                 ws = new WsClient(HostService.SERVER_HOST, path, new WsClient.Listener() {
                     @Override public void onOpen() {
-                        setStatus("Đã nối máy chủ, đang chờ máy kia (mã " + code + ")…");
+                        setStatus(invite != null
+                                ? "Đã nối máy chủ bằng link mời, đang chờ máy kia…"
+                                : "Đã nối máy chủ, đang chờ máy kia (mã " + code + ")…");
                     }
                     @Override public void onText(String text) { handleText(text); }
                     @Override public void onBinary(byte[] data) { handleBinary(data); }
@@ -339,17 +396,39 @@ public class ViewerActivity extends Activity {
                         stopAudioPlayback();
                         stopMic();
                         if (fileTransfer != null) fileTransfer.cancelAll();
-                        if (!stopping) setStatus(reason + " — tự kết nối lại…");
+                        if (!stopping) {
+                            setStatus(invite != null
+                                    ? reason + " — link mời chỉ dùng một lần, "
+                                            + "hãy xin link mới để vào lại"
+                                    : reason + " — tự kết nối lại…");
+                        }
                     }
                 });
-                ws.setEncryption(code, pass);
+                if (invite == null) ws.setEncryption(code, pass);
+                ws.setSendEncryptionEnabled(control);
                 try {
                     ws.connect();
                     backoff = 2000;
                 } catch (Exception e) {
-                    if (!stopping) setStatus("Không kết nối được: " + e.getMessage());
+                    if (!stopping) {
+                        setStatus(invite != null
+                                ? "Không kết nối được: " + e.getMessage()
+                                        + " — link mời chỉ dùng một lần, "
+                                        + "hãy xin link mới"
+                                : "Không kết nối được: " + e.getMessage());
+                    }
                 }
                 if (stopping) break;
+                if (invite != null) {
+                    // Token đã dùng: không tự kết nối lại bằng link cũ.
+                    if (!stopping) {
+                        ui.post(() -> Toast.makeText(ViewerActivity.this,
+                                "Đã đứt kết nối. Link mời chỉ dùng một lần — "
+                                        + "hãy xin link mới để vào lại.",
+                                Toast.LENGTH_LONG).show());
+                    }
+                    break;
+                }
                 try { Thread.sleep(backoff); } catch (InterruptedException e) { break; }
                 backoff = Math.min(15000, backoff * 2);
             }
@@ -362,15 +441,60 @@ public class ViewerActivity extends Activity {
         String t = Json.str(json, "t");
         if (t == null) return;
         switch (t) {
+            case "role": {
+                // v9: máy chủ cấp vai trò + số người xem; thăng quyền
+                // khi người điều khiển rời đi.
+                boolean newControl = Json.bool(json, "control");
+                int n = (int) Json.num(json, "viewers", viewersCount);
+                if (n > 0) viewersCount = n;
+                boolean wasControl = control;
+                boolean firstRole = !roleKnown;
+                control = newControl;
+                roleKnown = true;
+                if (ws != null) ws.setSendEncryptionEnabled(control);
+                ui.post(this::applyRoleUi);
+                if (!control) {
+                    stopMic();
+                    setStatus("Bạn đang CHỈ XEM máy kia (" + viewersCount
+                            + " người xem) — người vào trước đang điều khiển");
+                } else if (!wasControl && !firstRole) {
+                    maybeSendEncOn();
+                    setStatus("Bạn đã được thăng quyền điều khiển máy kia ("
+                            + viewersCount + " người xem)");
+                    ui.post(() -> Toast.makeText(this,
+                            "🎮 Bạn đã được thăng quyền điều khiển",
+                            Toast.LENGTH_LONG).show());
+                } else {
+                    maybeSendEncOn();
+                    setStatus("Bạn đang điều khiển máy kia ("
+                            + viewersCount + " người xem)");
+                }
+                break;
+            }
+            case "invite-ok":
+                // WsClient đã đặt khóa mã hóa từ code+pass trong bộ nhớ;
+                // ở đây tuyệt đối không hiện/lưu pass.
+                setStatus("Đã vào bằng link mời một lần — đang chờ máy kia…");
+                break;
             case "peer":
                 peerOn = Json.bool(json, "on");
+                int peerViewers = (int) Json.num(json, "viewers", 0);
+                if (peerViewers > 0) {
+                    viewersCount = peerViewers;
+                    if (roleKnown) ui.post(this::applyRoleUi);
+                }
                 if (!peerOn) {
                     if (ws != null) ws.resetEncryption();
+                    encOnSent = false;
                     stopAudioPlayback();
                     stopMic();
                     if (fileTransfer != null) fileTransfer.cancelAll();
                 }
-                setStatus(peerOn ? "Đang điều khiển máy kia"
+                setStatus(peerOn
+                        ? (control ? "Đang điều khiển máy kia"
+                                : "Đang chỉ xem máy kia")
+                                + (viewersCount > 0
+                                        ? " (" + viewersCount + " người xem)" : "")
                         : "Máy kia chưa vào / đã thoát — đang chờ…");
                 break;
             case "file-begin":
@@ -390,12 +514,25 @@ public class ViewerActivity extends Activity {
                 remoteH = (int) Json.num(json, "h", 0);
                 String name = Json.str(json, "name");
                 remoteAudio = Json.bool(json, "audio");
-                if (Json.bool(json, "enc") && ws != null) ws.sendEncOnAndEnable();
+                remoteEnc = Json.bool(json, "enc");
+                // Chỉ người điều khiển mới gửi enc-on (máy chủ chặn
+                // enc-on của chỉ-xem). Chưa biết vai trò thì chờ role;
+                // máy chủ cũ không gửi role thì sau 1,5 giây gửi như cũ.
+                if (remoteEnc && roleKnown) {
+                    maybeSendEncOn();
+                } else if (remoteEnc) {
+                    ui.postDelayed(() -> {
+                        if (!roleKnown && control) maybeSendEncOn();
+                    }, 1500);
+                }
                 remoteScreens = Math.max(1, (int) Json.num(json, "screens", 1));
                 if (currentScreen >= remoteScreens) currentScreen = 0;
                 ui.post(this::updateScreenBtn);
-                setStatus("Đang điều khiển: " + (name == null ? "máy kia" : name)
+                setStatus((control ? "Đang điều khiển: " : "Đang chỉ xem: ")
+                        + (name == null ? "máy kia" : name)
                         + " (" + remoteW + "×" + remoteH + ")"
+                        + (viewersCount > 0
+                                ? " — " + viewersCount + " người xem" : "")
                         + (remoteAudio ? "" : " — máy kia không phát được tiếng"));
                 break;
             }
@@ -425,7 +562,9 @@ public class ViewerActivity extends Activity {
                 setStatus("Đang chờ máy kia chấp nhận…");
                 break;
             case "accepted":
-                setStatus("Máy kia đã chấp nhận — đang điều khiển");
+                setStatus(control
+                        ? "Máy kia đã chấp nhận — đang điều khiển"
+                        : "Máy kia đã chấp nhận — bạn đang chỉ xem");
                 break;
             case "rejected":
                 stopping = true;
@@ -439,9 +578,14 @@ public class ViewerActivity extends Activity {
                 break;
             case "err": {
                 String m = Json.str(json, "m");
-                setStatus("Lỗi: " + (m == null ? "sai mã/mật khẩu" : m));
-                ui.post(() -> Toast.makeText(this,
-                        "Lỗi: " + (m == null ? "sai mã hoặc mật khẩu" : m),
+                String shown = m == null
+                        ? (invite != null
+                                ? "link mời sai/hết hạn/đã dùng — xin link mới"
+                                : "sai mã/mật khẩu")
+                        : m + (invite != null
+                                ? " — hãy xin link mời mới" : "");
+                setStatus("Lỗi: " + shown);
+                ui.post(() -> Toast.makeText(this, "Lỗi: " + shown,
                         Toast.LENGTH_LONG).show());
                 break;
             }
@@ -452,6 +596,11 @@ public class ViewerActivity extends Activity {
 
     // ---------- Duyệt file máy kia (v8) ----------
     private void openBrowser() {
+        if (!control) {
+            Toast.makeText(this, "Bạn đang chỉ xem — không duyệt file máy kia được",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
         if (!peerOn) {
             Toast.makeText(this, "Chưa kết nối máy kia", Toast.LENGTH_SHORT).show();
             return;
@@ -599,6 +748,7 @@ public class ViewerActivity extends Activity {
             return;
         }
         if (remoteW == 0) { remoteW = bmp.getWidth(); remoteH = bmp.getHeight(); }
+        lastFrame = bmp; // khung mới nhất để in (v9)
         ui.post(() -> {
             screen.setImageBitmap(bmp);
             decoding.set(false);
@@ -616,7 +766,10 @@ public class ViewerActivity extends Activity {
         try {
             Intent svc = new Intent(this, ViewerService.class);
             svc.putExtra(ViewerService.EXTRA_CODE, code);
-            svc.putExtra(ViewerService.EXTRA_PASS, pass);
+            // Vào bằng link mời: không có/không lưu mật khẩu.
+            if (invite == null && pass != null) {
+                svc.putExtra(ViewerService.EXTRA_PASS, pass);
+            }
             if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc);
             else startService(svc);
         } catch (Exception ignored) { }
@@ -626,7 +779,135 @@ public class ViewerActivity extends Activity {
 
     private void send(String json) {
         WsClient c = ws;
-        if (c != null && c.isOpen()) c.sendText(json);
+        if (c == null || !c.isOpen()) return;
+        if (!control) {
+            // Chỉ-xem (v9): máy chủ chỉ cho chat/ping2/ping, và phải
+            // đi dạng thường (gói enc bị chặn). Mọi lệnh khác bỏ tại đây
+            // kể cả khi nút chưa kịp khóa.
+            String t = Json.str(json, "t");
+            if ("chat".equals(t) || "ping2".equals(t) || "ping".equals(t)) {
+                c.sendPlainText(json);
+            }
+            return;
+        }
+        c.sendText(json);
+    }
+
+    /** Gửi enc-on một lần khi là người điều khiển và máy kia hỗ trợ mã hóa. */
+    private void maybeSendEncOn() {
+        if (control && remoteEnc && !encOnSent && ws != null) {
+            encOnSent = true;
+            ws.sendEncOnAndEnable();
+        }
+    }
+
+    /** Cập nhật banner vai trò + khóa/mở nút điều khiển theo quyền (v9). */
+    private void applyRoleUi() {
+        if (roleBanner != null) {
+            roleBanner.setVisibility(View.VISIBLE);
+            if (control) {
+                roleBanner.setText("🎮 Bạn đang điều khiển • "
+                        + viewersCount + " người xem");
+                roleBanner.setBackgroundColor(Color.rgb(20, 83, 45));
+                roleBanner.setTextColor(Color.WHITE);
+            } else {
+                roleBanner.setText("👁 CHỈ XEM • " + viewersCount
+                        + " người xem — người vào trước đang điều khiển, "
+                        + "bạn không chạm/gửi file/micro được (chat vẫn gửi được)");
+                roleBanner.setBackgroundColor(Color.rgb(154, 52, 18));
+                roleBanner.setTextColor(Color.WHITE);
+            }
+        }
+        for (Button b : controlBtns) b.setEnabled(control);
+        if (textInput != null) textInput.setEnabled(control);
+        if (control) updateScreenBtn();
+        if (!control && browseDialog != null && browseDialog.isShowing()) {
+            browseDialog.dismiss();
+        }
+    }
+
+    // ---------- In khung hình hiện tại (v9) ----------
+    private void printFrame() {
+        Bitmap frame = lastFrame;
+        if (frame == null) {
+            Toast.makeText(this, "Chưa có hình máy kia để in",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        final Bitmap toPrint = frame.copy(Bitmap.Config.ARGB_8888, false);
+        if (toPrint == null) {
+            Toast.makeText(this, "Không chuẩn bị được hình để in",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        PrintManager pm = (PrintManager) getSystemService(PRINT_SERVICE);
+        if (pm == null) {
+            Toast.makeText(this, "Máy này không có dịch vụ in",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        pm.print("Điều Khiển Xa — màn hình máy kia",
+                new PrintDocumentAdapter() {
+                    @Override
+                    public void onLayout(PrintAttributes oldAttrs,
+                                         PrintAttributes newAttrs,
+                                         CancellationSignal signal,
+                                         LayoutResultCallback callback,
+                                         Bundle extras) {
+                        if (signal.isCancelled()) {
+                            callback.onLayoutCancelled();
+                            return;
+                        }
+                        PrintDocumentInfo info = new PrintDocumentInfo.Builder(
+                                "dieu-khien-xa-man-hinh.pdf")
+                                .setContentType(PrintDocumentInfo.CONTENT_TYPE_PHOTO)
+                                .setPageCount(1)
+                                .build();
+                        callback.onLayoutFinished(info, true);
+                    }
+
+                    @Override
+                    public void onWrite(PageRange[] pages,
+                                        ParcelFileDescriptor destination,
+                                        CancellationSignal signal,
+                                        WriteResultCallback callback) {
+                        PdfDocument doc = new PdfDocument();
+                        try {
+                            // A4 ngang/dọc theo tỉ lệ khung hình, 72dpi điểm.
+                            boolean landscapePage =
+                                    toPrint.getWidth() >= toPrint.getHeight();
+                            int pageW = landscapePage ? 842 : 595;
+                            int pageH = landscapePage ? 595 : 842;
+                            PdfDocument.Page page = doc.startPage(
+                                    new PdfDocument.PageInfo.Builder(
+                                            pageW, pageH, 1).create());
+                            Canvas canvas = page.getCanvas();
+                            canvas.drawColor(Color.WHITE);
+                            float scale = Math.min(
+                                    (float) pageW / toPrint.getWidth(),
+                                    (float) pageH / toPrint.getHeight());
+                            float dw = toPrint.getWidth() * scale;
+                            float dh = toPrint.getHeight() * scale;
+                            RectF dst = new RectF((pageW - dw) / 2f,
+                                    (pageH - dh) / 2f,
+                                    (pageW + dw) / 2f, (pageH + dh) / 2f);
+                            canvas.drawBitmap(toPrint, null, dst, null);
+                            doc.finishPage(page);
+                            try (java.io.FileOutputStream out =
+                                         new java.io.FileOutputStream(
+                                                 destination.getFileDescriptor())) {
+                                doc.writeTo(out);
+                            }
+                            callback.onWriteFinished(
+                                    new PageRange[]{PageRange.ALL_PAGES});
+                        } catch (Exception e) {
+                            callback.onWriteFailed(
+                                    "Không in được: " + e.getMessage());
+                        } finally {
+                            doc.close();
+                        }
+                    }
+                }, null);
     }
 
     private void sendBtn(String b) { send("{\"t\":\"btn\",\"b\":\"" + b + "\"}"); }
@@ -728,7 +1009,8 @@ public class ViewerActivity extends Activity {
                 holdMode = false;
                 movedFar = false;
                 panning = false;
-                ui.postDelayed(holdChecker, 400);
+                // Chỉ-xem: không giữ-chạm; chụm/kéo thu phóng vẫn được.
+                if (control) ui.postDelayed(holdChecker, 400);
                 return true;
             case MotionEvent.ACTION_UP: {
                 ui.removeCallbacks(holdChecker);
@@ -737,6 +1019,7 @@ public class ViewerActivity extends Activity {
                     panning = false;
                     return true;
                 }
+                if (!control) return true; // chỉ-xem: không tap/vuốt lên máy kia
                 long dur = System.currentTimeMillis() - downAt;
                 float[] a = normalize(downX, downY);
                 float[] b = normalize(e.getX(), e.getY());
@@ -810,7 +1093,7 @@ public class ViewerActivity extends Activity {
 
     private void updateScreenBtn() {
         screenBtn.setText("🖥 Màn hình " + (currentScreen + 1) + "/" + remoteScreens);
-        screenBtn.setEnabled(remoteScreens > 1);
+        screenBtn.setEnabled(control && remoteScreens > 1);
     }
 
     private void cycleScreen() {
@@ -826,6 +1109,11 @@ public class ViewerActivity extends Activity {
     }
 
     private void toggleMic() {
+        if (!control) {
+            Toast.makeText(this, "Bạn đang chỉ xem — không bật micro được",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
         if (micOn) {
             send("{\"t\":\"mic\",\"on\":false}");
             stopMic();
@@ -880,7 +1168,7 @@ public class ViewerActivity extends Activity {
                     AudioRecord rec = micRecord;
                     if (rec == null) break;
                     int n = rec.read(buf, 0, buf.length);
-                    if (n > 0) {
+                    if (n > 0 && control) {
                         byte[] msg = new byte[n + 1];
                         msg[0] = 0x04;
                         System.arraycopy(buf, 0, msg, 1, n);
@@ -965,6 +1253,11 @@ public class ViewerActivity extends Activity {
     // ---------- file transfer ----------
 
     private void pickFile() {
+        if (!control) {
+            Toast.makeText(this, "Bạn đang chỉ xem — không gửi file được",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
         if (!peerOn) {
             Toast.makeText(this, "Chưa kết nối được máy kia", Toast.LENGTH_LONG).show();
             return;
@@ -977,6 +1270,11 @@ public class ViewerActivity extends Activity {
     }
 
     private void pickFolder() {
+        if (!control) {
+            Toast.makeText(this, "Bạn đang chỉ xem — không gửi thư mục được",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
         if (!peerOn) {
             Toast.makeText(this, "Chưa kết nối được máy kia", Toast.LENGTH_LONG).show();
             return;
@@ -1011,6 +1309,12 @@ public class ViewerActivity extends Activity {
     // ---------- audio playback ----------
 
     private void toggleAudio() {
+        if (!control && !audioOn) {
+            Toast.makeText(this,
+                    "Bạn đang chỉ xem — tiếng do người điều khiển bật/tắt",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
         if (audioOn) {
             send("{\"t\":\"audio\",\"on\":false}");
             stopAudioPlayback();

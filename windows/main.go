@@ -52,6 +52,86 @@ type controlMsg struct {
 	Have int64  `json:"have"`
 	Offset int64 `json:"offset"`
 	Path string `json:"path"`
+	// v9 (đợt 4): peer kèm viewers/via; invite-link kèm token/url/exp;
+	// history-result kèm items.
+	Viewers int           `json:"viewers"`
+	Via     string        `json:"via"`
+	Token   string        `json:"token"`
+	URL     string        `json:"url"`
+	Exp     int64         `json:"exp"`
+	Items   []historyItem `json:"items"`
+}
+
+// historyItem là một sự kiện lịch sử kết nối máy chủ trả (v9).
+type historyItem struct {
+	Ts      int64  `json:"ts"`
+	Ev      string `json:"ev"`
+	Viewers int    `json:"viewers"`
+	Via     string `json:"via"`
+}
+
+// curViewers: số viewer hiện trong phòng theo tin peer gần nhất (v9),
+// để help/khay hệ thống hiện được; 0 khi phòng trống.
+var curViewers atomic.Int32
+
+// viaText diễn giải đường vào của viewer thành tiếng Việt.
+func viaText(via string) string {
+	switch via {
+	case "invite":
+		return "bằng link mời một lần"
+	case "direct":
+		return "trực tiếp (mã + mật khẩu)"
+	default:
+		return "trực tiếp"
+	}
+}
+
+// requestInvite xin máy chủ link hỗ trợ một lần (v9). Tin gửi dạng
+// thường kể cả khi mã hóa đang bật vì máy chủ chặn lại xử lý, không
+// relay; kết quả về qua tin invite-link ở luồng nhận.
+func requestInvite() error {
+	credMu.Lock()
+	ws := activeWS
+	credMu.Unlock()
+	if ws == nil {
+		return fmt.Errorf("chưa kết nối máy chủ")
+	}
+	return ws.writeTextPlain(`{"t":"invite"}`)
+}
+
+// requestHistory xin máy chủ lịch sử kết nối (v9), dạng thường như trên;
+// kết quả về qua tin history-result ở luồng nhận.
+func requestHistory() error {
+	credMu.Lock()
+	ws := activeWS
+	credMu.Unlock()
+	if ws == nil {
+		return fmt.Errorf("chưa kết nối máy chủ")
+	}
+	return ws.writeTextPlain(`{"t":"history"}`)
+}
+
+// historyEventText dịch mã sự kiện lịch sử sang tiếng Việt; mã lạ thì
+// hiện nguyên mã (đổi -/_ thành khoảng trắng) để không mất thông tin.
+func historyEventText(ev string) string {
+	switch ev {
+	case "host-join", "host_join", "host-in", "host":
+		return "Máy này (host) vào phòng chờ"
+	case "host-leave", "host_leave", "host-out":
+		return "Máy này (host) rời phòng"
+	case "viewer-join", "viewer_join", "viewer-in", "join":
+		return "Người xem vào"
+	case "viewer-leave", "viewer_leave", "viewer-out", "leave":
+		return "Người xem rời"
+	case "invite-create", "invite_created", "invite-created", "invite":
+		return "Tạo link mời một lần"
+	case "invite-use", "invite_used", "invite-used":
+		return "Link mời một lần đã được dùng"
+	case "bad-pass", "wrong-pass", "auth-fail", "pass-fail", "badpass":
+		return "Nhập sai mật khẩu"
+	default:
+		return strings.NewReplacer("-", " ", "_", " ").Replace(ev)
+	}
 }
 
 // sendQueue chứa đường dẫn file chờ gửi sang viewer (kéo thả lên exe
@@ -179,6 +259,8 @@ func main() {
 	fmt.Println("  Gửi file sang máy kia: kéo file thả lên file")
 	fmt.Println("  chương trình này, hoặc gõ: gui <đường dẫn file>")
 	fmt.Println("  Mã hóa đầu-cuối: sẵn sàng, tự bật khi máy điều khiển hỗ trợ.")
+	fmt.Println("  Link hỗ trợ một lần cho người khác vào xem/điều khiển: gõ moi")
+	fmt.Println("  (link dùng một lần trong 30 phút, tự sao chép để dán gửi đi).")
 	fmt.Println("  Gõ help để xem mọi lệnh. Gõ nen để ẩn cửa sổ, chạy nền.")
 	fmt.Println("  Nhấn Ctrl+C để dừng.")
 	fmt.Println("----------------------------------------------")
@@ -265,6 +347,13 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 	fmt.Println("Đã kết nối máy chủ. Đang chờ kết nối...")
 
 	var peerOn atomic.Bool
+	// v9 nhiều viewer: acceptPending = đang chờ dongy/tuchoi cho viewer
+	// đầu phiên; encAnnounced để chỉ in "mã hóa đã bật" một lần/phiên
+	// (người được thăng quyền điều khiển có thể gửi enc-on lại).
+	var acceptPending atomic.Bool
+	var encAnnounced atomic.Bool
+	curViewers.Store(0)
+	defer curViewers.Store(0) // phiên rớt thì số người xem không còn đúng
 	done := make(chan error, 1)
 	sessDone := make(chan struct{})
 	defer close(sessDone)
@@ -388,13 +477,62 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 			}
 			switch cm.T {
 			case "peer":
-				ws.encOn.Store(false) // phiên xem mới: bắt tay mã hóa lại từ đầu
+				// v9 nhiều viewer (tối đa 8): peer on:true đến mỗi khi
+				// viewer vào HOẶC ra mà phòng còn người, kèm viewers/via;
+				// on:false chỉ khi viewer cuối cùng rời. Vì vậy trạng
+				// thái mã hóa/chấp nhận CHỈ đặt lại ở on:false — viewer
+				// thứ hai vào không được làm mất phiên người điều khiển.
 				if cm.On {
-					logSession("Máy điều khiển đã kết nối vào (mã %s)", code)
+					n := cm.Viewers
+					if n <= 0 {
+						n = 1 // máy chủ cũ không kèm viewers
+					}
+					prev := int(curViewers.Swap(int32(n)))
+					if n < prev {
+						// Một người rời, phòng còn người: phiên giữ nguyên
+						// (máy chủ tự thăng người vào sớm nhất còn lại
+						// lên điều khiển nếu người điều khiển vừa rời).
+						fmt.Printf("Một người đã rời. Còn %d người đang xem máy này.\n", n)
+						logSession("Một viewer rời, còn %d viewer", n)
+						continue
+					}
+					if peerOn.Load() || acceptPending.Load() {
+						// Viewer vào thêm giữa phiên (chỉ xem, máy chủ ép
+						// quyền): không hỏi chấp nhận lại, không đặt lại
+						// mã hóa, chỉ gửi info để họ biết kích thước máy
+						// (info phát tới mọi viewer; mã hóa đang bật thì
+						// người mới vẫn giải được vì họ có mật khẩu, vào
+						// bằng link mời thì máy chủ cấp mật khẩu trong
+						// invite-ok để suy khóa). GIỚI HẠN: hỏi chấp nhận
+						// chỉ áp dụng cho viewer đầu tiên của phiên —
+						// giao thức không cho host chấp nhận/từ chối riêng
+						// từng viewer, tin rejected phát tới tất cả nên
+						// không dùng để đuổi riêng người vào thêm được.
+						fmt.Printf("Có thêm người vào xem máy này (%s). Tổng %d người đang xem; người điều khiển hiện tại giữ nguyên.\n", viaText(cm.Via), n)
+						trayBalloon("Điều Khiển Xa", fmt.Sprintf("Có thêm người vào xem máy này (%s). Tổng %d người đang xem.", viaText(cm.Via), n))
+						logSession("Viewer vào thêm (%s), tổng %d viewer", cm.Via, n)
+						if peerOn.Load() {
+							w, h := screenSize()
+							info, _ := json.Marshal(map[string]any{
+								"t": "info", "w": w, "h": h, "name": name, "kind": "pc",
+								"audio": audioAvailable, "enc": true,
+								"screens": screenCount(), "screen": int(selectedScreen.Load()),
+							})
+							_ = ws.writeText(string(info))
+						}
+						continue
+					}
+					// Viewer đầu tiên của phiên mới (phòng vừa trống).
+					logSession("Máy điều khiển đã kết nối vào (mã %s, %s, tổng %d viewer)", code, cm.Via, n)
 					acceptPeer := func() {
+						acceptPending.Store(false)
 						peerOn.Store(true)
-						fmt.Println("Có người đã kết nối vào máy này.")
-						trayBalloon("Điều Khiển Xa", "Có người đã kết nối vào máy này.")
+						total := curViewers.Load()
+						if total <= 0 {
+							total = 1
+						}
+						fmt.Printf("Có người đã kết nối vào máy này (%s). Tổng %d người đang xem.\n", viaText(cm.Via), total)
+						trayBalloon("Điều Khiển Xa", fmt.Sprintf("Có người đã kết nối vào máy này (%s). Tổng %d người đang xem.", viaText(cm.Via), total))
 						w, h := screenSize()
 						info, _ := json.Marshal(map[string]any{
 							"t": "info", "w": w, "h": h, "name": name, "kind": "pc",
@@ -404,8 +542,10 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 						_ = ws.writeText(string(info))
 					}
 					if askAccept.Load() {
+						acceptPending.Store(true)
 						_ = ws.writeText(`{"t":"wait-accept"}`)
-						fmt.Println("Có máy muốn điều khiển máy này. Gõ dongy để cho phép, tuchoi để từ chối.")
+						fmt.Printf("Có máy muốn điều khiển máy này (%s). Gõ dongy để cho phép, tuchoi để từ chối.\n", viaText(cm.Via))
+						trayBalloon("Điều Khiển Xa", fmt.Sprintf("Có máy muốn điều khiển máy này (%s). Mở cửa sổ lệnh gõ dongy để cho phép.", viaText(cm.Via)))
 						cancel := make(chan struct{})
 						go func() {
 							if waitAccept(cancel) {
@@ -413,6 +553,7 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 								logSession("Đã đồng ý cho máy điều khiển vào")
 								acceptPeer()
 							} else {
+								acceptPending.Store(false)
 								_ = ws.writeText(`{"t":"rejected"}`)
 								logSession("Đã từ chối máy điều khiển")
 								fmt.Println("Đã từ chối kết nối điều khiển.")
@@ -422,6 +563,12 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 						acceptPeer()
 					}
 				} else {
+					// Viewer cuối cùng đã rời: lúc này mới đặt lại toàn bộ
+					// trạng thái phiên (mã hóa, chấp nhận, chỉ xem...).
+					ws.encOn.Store(false)
+					encAnnounced.Store(false)
+					acceptPending.Store(false)
+					curViewers.Store(0)
 					peerOn.Store(false)
 					stopAudio()
 					stopMicPlayback()
@@ -429,12 +576,14 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 					setLockInput(false)
 					setBlank(false)
 					resolveAccept(false)
-					logSession("Máy điều khiển đã ngắt kết nối")
-					fmt.Println("Người điều khiển đã ngắt kết nối. Đang chờ kết nối...")
+					logSession("Máy điều khiển đã ngắt kết nối (phòng trống)")
+					fmt.Println("Mọi người đã ngắt kết nối. Đang chờ kết nối...")
 				}
 			case "enc-on":
-				fmt.Println("Mã hóa đầu-cuối: ĐÃ BẬT (AES-256-GCM). Hình, file, tiếng và điều khiển đều được mã hóa.")
-				logSession("Mã hóa đầu-cuối đã bật")
+				if encAnnounced.CompareAndSwap(false, true) {
+					fmt.Println("Mã hóa đầu-cuối: ĐÃ BẬT (AES-256-GCM). Hình, file, tiếng và điều khiển đều được mã hóa.")
+					logSession("Mã hóa đầu-cuối đã bật")
+				}
 			case "ls":
 				if peerOn.Load() {
 					handleListDir(ws, cm.Path)
@@ -442,6 +591,60 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 			case "getfile":
 				if peerOn.Load() {
 					handleGetFile(cm.Path)
+				}
+			case "invite-link":
+				// v9: máy chủ cấp link hỗ trợ một lần. In link + hạn
+				// dùng, cố sao chép vào clipboard để dán gửi ngay;
+				// bong bóng khay hệ thống cho chế độ chạy nền. Không
+				// ghi link/token vào nhật ký phiên (là chìa khóa vào máy).
+				link := cm.URL
+				if link == "" && cm.Token != "" {
+					link = fmt.Sprintf("https://%s/#invite=%s", serverHost, cm.Token)
+				}
+				expText := "30 phút kể từ lúc tạo"
+				if cm.Exp > 0 {
+					exp := time.UnixMilli(cm.Exp).Local()
+					remain := int(time.Until(exp).Minutes())
+					if remain < 0 {
+						remain = 0
+					}
+					expText = fmt.Sprintf("đến %s (còn khoảng %d phút)", exp.Format("15:04 ngày 02/01/2006"), remain)
+				}
+				fmt.Println("Link hỗ trợ một lần (mở bằng trình duyệt, không cần cài đặt, không cần mã/mật khẩu):")
+				fmt.Println(" ", link)
+				fmt.Printf("Hạn dùng: %s, dùng một lần rồi hết tác dụng.\n", expText)
+				if setClipboardText(link) {
+					fmt.Println("Đã sao chép link vào clipboard — dán (Ctrl+V) gửi cho người cần hỗ trợ.")
+					trayBalloon("Điều Khiển Xa", "Link hỗ trợ một lần đã sao chép, hạn dùng "+expText+". Dán gửi cho người cần hỗ trợ.")
+				} else {
+					fmt.Println("Không sao chép tự động được — tự bôi đen link ở trên để sao chép.")
+					trayBalloon("Điều Khiển Xa", "Đã tạo link hỗ trợ một lần, hạn dùng "+expText+". Mở cửa sổ lệnh để lấy link.")
+				}
+				logSession("Đã tạo link mời một lần, hạn dùng %s", expText)
+			case "history-result":
+				// v9: lịch sử kết nối máy chủ giữ (mới nhất trước).
+				if len(cm.Items) == 0 {
+					fmt.Println("Lịch sử kết nối: chưa có sự kiện nào.")
+				} else {
+					fmt.Printf("Lịch sử kết nối (%d sự kiện gần nhất, mới nhất trước):\n", len(cm.Items))
+					for i, it := range cm.Items {
+						when := "không rõ thời gian"
+						if it.Ts > 0 {
+							ts := it.Ts
+							if ts < 100_000_000_000 { // giây thay vì mili giây
+								ts *= 1000
+							}
+							when = time.UnixMilli(ts).Local().Format("15:04:05 ngày 02/01/2006")
+						}
+						extra := ""
+						if it.Via != "" {
+							extra += ", " + viaText(it.Via)
+						}
+						if it.Viewers > 0 {
+							extra += fmt.Sprintf(", tổng %d người xem", it.Viewers)
+						}
+						fmt.Printf("  %d. %s — %s%s\n", i+1, when, historyEventText(it.Ev), extra)
+					}
 				}
 			case "err":
 				fmt.Println("Máy chủ báo lỗi:", cm.M)
@@ -660,11 +863,16 @@ func printHelp() {
 	fmt.Println("  chat <nội dung>                   gửi tin nhắn sang máy đang điều khiển")
 	fmt.Println("  hoi                               bật/tắt hỏi chấp nhận trước khi cho điều khiển")
 	fmt.Println("  dongy / tuchoi                    trả lời khi có máy xin điều khiển (chế độ hoi)")
+	fmt.Println("  moi                               tạo link hỗ trợ một lần (30 phút, tự sao chép)")
+	fmt.Println("  lichsu                            xem lịch sử kết nối gần nhất")
 	fmt.Println("  help                              xem danh sách lệnh này")
 	fmt.Printf("Phiên bản đang chạy: %s\n", appVersion)
 	fmt.Printf("Mã hiện tại (%s): %s  Mật khẩu: %s\n", kind, code, pass)
 	fmt.Printf("Link kết nối nhanh: %s\n", connectLink(code, pass))
 	fmt.Printf("Hỏi chấp nhận: %v\n", askAccept.Load())
+	if n := curViewers.Load(); n > 0 {
+		fmt.Printf("Đang có %d người xem máy này.\n", n)
+	}
 	if enabled, err := autostartEnabled(); err == nil {
 		if enabled {
 			fmt.Println("Tự chạy khi đăng nhập Windows: ĐANG BẬT")
@@ -796,6 +1004,18 @@ func consoleCommands() {
 		case fields[0] == "tuchoi":
 			if !resolveAccept(false) {
 				fmt.Println("Không có máy nào đang chờ chấp nhận.")
+			}
+		case fields[0] == "moi" || fields[0] == "invite":
+			if err := requestInvite(); err != nil {
+				fmt.Println("Chưa tạo được link hỗ trợ:", err)
+			} else {
+				fmt.Println("Đang xin máy chủ link hỗ trợ một lần...")
+			}
+		case fields[0] == "lichsu" || fields[0] == "history":
+			if err := requestHistory(); err != nil {
+				fmt.Println("Chưa xem được lịch sử kết nối:", err)
+			} else {
+				fmt.Println("Đang xin máy chủ lịch sử kết nối...")
 			}
 		case fields[0] == "capnhat":
 			runUpdate()

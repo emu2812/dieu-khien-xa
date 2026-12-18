@@ -1,7 +1,8 @@
 package main
 
-// Khay hệ thống Windows (giao thức v7): biểu tượng cạnh đồng hồ bằng
-// Shell_NotifyIcon, menu chuột phải xem/sao chép mã, mở cửa sổ lệnh,
+// Khay hệ thống Windows (giao thức v7, bổ sung v9): biểu tượng cạnh đồng
+// hồ bằng Shell_NotifyIcon, menu chuột phải xem/sao chép mã, tạo link hỗ
+// trợ một lần, mở cửa sổ lệnh,
 // bật/tắt tự chạy, cập nhật, thoát; nhấp đúp mở cửa sổ; bong bóng
 // thông báo khi có người kết nối / nhận file xong.
 // Hiện icon cả chế độ nền lẫn chế độ console.
@@ -71,6 +72,7 @@ const (
 	menuAutostart = 1003
 	menuUpdate    = 1004
 	menuExit      = 1005
+	menuInvite    = 1006
 )
 
 // notifyIconData khớp NOTIFYICONDATAW.
@@ -215,6 +217,7 @@ func trayMenu() {
 	}
 	appendItem(mfString, menuCopyCode, fmt.Sprintf("Mã: %s · Mật khẩu: %s (bấm để sao chép)", code, pass))
 	appendItem(mfSeparator, 0, "")
+	appendItem(mfString, menuInvite, "Tạo link hỗ trợ một lần (sao chép để gửi)")
 	appendItem(mfString, menuOpenWin, "Mở cửa sổ lệnh")
 	autoFlags := uintptr(mfString)
 	if enabled, err := autostartEnabled(); err == nil && enabled {
@@ -236,6 +239,14 @@ func trayMenu() {
 	case menuCopyCode:
 		if setClipboardText(fmt.Sprintf("Mã kết nối: %s, mật khẩu: %s, link: %s", code, pass, connectLink(code, pass))) {
 			trayBalloon("Điều Khiển Xa", "Đã sao chép mã kết nối và mật khẩu.")
+		}
+	case menuInvite:
+		// v9: xin link hỗ trợ một lần; kết quả về ở luồng nhận, tự
+		// sao chép vào clipboard + bong bóng báo hạn dùng.
+		if err := requestInvite(); err != nil {
+			trayBalloon("Điều Khiển Xa", "Chưa tạo được link hỗ trợ: "+err.Error())
+		} else {
+			trayBalloon("Điều Khiển Xa", "Đang tạo link hỗ trợ một lần...")
 		}
 	case menuOpenWin:
 		showConsoleWindow()

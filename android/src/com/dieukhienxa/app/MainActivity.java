@@ -2,6 +2,7 @@ package com.dieukhienxa.app;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
@@ -58,6 +59,9 @@ public class MainActivity extends Activity {
 
     private TextView codeView, passView, hostStatus, modeView;
     private Button startBtn, stopBtn, accessBtn, sendFileBtn, sendFolderBtn, newCodeBtn, saveFixedBtn, batteryBtn;
+    // Đợt 4 (v9)
+    private Button inviteBtn, historyBtn;
+    private int lastInviteSeq, lastHistorySeq;
     private Button updateBtn, installUpdateBtn;
     private TextView updateStatus;
     private long latestVersionCode;
@@ -394,6 +398,35 @@ public class MainActivity extends Activity {
         });
         root.addView(sendFolderBtn, lp(8));
 
+        // Đợt 4 (v9): link hỗ trợ một lần + lịch sử kết nối (chỉ khi đang chia sẻ).
+        inviteBtn = button("🔗 Tạo link hỗ trợ một lần");
+        inviteBtn.setOnClickListener(v -> {
+            if (!HostService.running) {
+                toast("Hãy bấm Bắt đầu chia sẻ màn hình trước");
+                return;
+            }
+            toast("Đang tạo link hỗ trợ một lần…");
+            HostService.requestInvite();
+        });
+        root.addView(inviteBtn, lp(12));
+        root.addView(label("Gửi link này cho người hỗ trợ: họ mở bằng trình duyệt "
+                + "là vào xem/điều khiển ngay, không cần cài app, không cần mã "
+                + "+ mật khẩu. Link dùng một lần trong 30 phút; đứt kết nối là "
+                + "phải tạo link mới. Với người lạ nên bật \"Hỏi chấp nhận\" ở "
+                + "trên và đổi mã sau phiên hỗ trợ.", 13, false), lp(4));
+        historyBtn = button("🕘 Lịch sử kết nối");
+        historyBtn.setOnClickListener(v -> {
+            if (!HostService.running) {
+                toast("Hãy bấm Bắt đầu chia sẻ màn hình trước");
+                return;
+            }
+            toast("Đang tải lịch sử kết nối…");
+            HostService.requestHistory();
+        });
+        root.addView(historyBtn, lp(8));
+        lastInviteSeq = HostService.inviteSeq;
+        lastHistorySeq = HostService.historySeq;
+
         root.addView(label("Chạy nền: khi đã bấm Bắt đầu, app giữ kết nối kể cả "
                 + "khi đóng app khỏi danh sách gần đây hoặc tắt màn hình. "
                 + "Để hệ thống không giết app chạy nền, hãy cho phép app bỏ qua "
@@ -448,11 +481,13 @@ public class MainActivity extends Activity {
 
         // ---- Viewer section ----
         root.addView(label("B. Điều khiển máy khác", 19, true), lp(64));
-        root.addView(label("Nhập mã và mật khẩu hiển thị trên máy kia:", 14, false), lp(12));
+        root.addView(label("Nhập mã và mật khẩu hiển thị trên máy kia, hoặc dán "
+                + "link hỗ trợ một lần vào ô mã (không cần mật khẩu):", 14, false), lp(12));
 
         codeInput = new EditText(this);
-        codeInput.setHint("Mã 6 số");
-        codeInput.setInputType(InputType.TYPE_CLASS_NUMBER);
+        codeInput.setHint("Mã 6 số hoặc dán link mời một lần");
+        // Không khóa bàn phím số: ô này còn nhận link mời dán vào (v9).
+        codeInput.setInputType(InputType.TYPE_CLASS_TEXT);
         codeInput.setTextSize(22);
         root.addView(codeInput, lp(12));
 
@@ -466,8 +501,19 @@ public class MainActivity extends Activity {
         connectBtn.setOnClickListener(v -> {
             String c = codeInput.getText().toString().trim();
             String p = passInput.getText().toString().trim();
+            // Đợt 4 (v9): dán link mời/token dạng <mã>-<10 ký tự> thì
+            // tách mã + token, kết nối không cần mật khẩu.
+            String token = parseInviteToken(c);
+            if (token != null) {
+                Intent i = new Intent(this, ViewerActivity.class);
+                i.putExtra("code", token.substring(0, 6));
+                i.putExtra("invite", token);
+                startActivity(i);
+                return;
+            }
             if (!validFixedCode(c) || !validFixedPass(p)) {
-                toast("Mã phải đủ 6 số, mật khẩu từ 4 đến 8 số");
+                toast("Mã phải đủ 6 số, mật khẩu từ 4 đến 8 số — "
+                        + "hoặc dán link mời một lần vào ô mã");
                 return;
             }
             Intent i = new Intent(this, ViewerActivity.class);
@@ -563,6 +609,21 @@ public class MainActivity extends Activity {
             }
         }
         qrView.setImageBitmap(bmp);
+    }
+
+    /**
+     * Tách token mời một lần (v9) từ link dán vào
+     * (…/#invite=123456-AbCdEfGhIj) hoặc token trần dạng
+     * <mã 6 số>-<10 ký tự>. Không khớp thì trả null.
+     */
+    static String parseInviteToken(String raw) {
+        if (raw == null) return null;
+        String s = raw.trim();
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("invite=([0-9]{6}-[A-Za-z0-9]{10})").matcher(s);
+        if (m.find()) return m.group(1);
+        if (s.matches("[0-9]{6}-[A-Za-z0-9]{10}")) return s;
+        return null;
     }
 
     // ---- Danh bạ thiết bị (lưu cục bộ: tên \t mã \t mật khẩu mỗi dòng) ----
@@ -763,6 +824,16 @@ public class MainActivity extends Activity {
             sendFileBtn.setEnabled(HostService.running && HostService.peerApproved);
             if (sendFolderBtn != null) sendFolderBtn.setEnabled(
                     HostService.running && HostService.peerApproved);
+            if (inviteBtn != null) inviteBtn.setEnabled(HostService.running);
+            if (historyBtn != null) historyBtn.setEnabled(HostService.running);
+            if (HostService.inviteSeq != lastInviteSeq) {
+                lastInviteSeq = HostService.inviteSeq;
+                showInviteDialog();
+            }
+            if (HostService.historySeq != lastHistorySeq) {
+                lastHistorySeq = HostService.historySeq;
+                showHistoryDialog();
+            }
             if (acceptRow != null) {
                 acceptRow.setVisibility(HostService.pendingAccept
                         ? View.VISIBLE : View.GONE);
@@ -783,6 +854,7 @@ public class MainActivity extends Activity {
             }
             if (HostService.running) {
                 hostStatus.setText("Trạng thái: " + HostService.status
+                        + "\n👀 Người đang xem: " + HostService.viewers
                         + (HostService.fileStatus.isEmpty()
                                 ? "" : "\n" + HostService.fileStatus));
             } else {
@@ -791,6 +863,52 @@ public class MainActivity extends Activity {
             ui.postDelayed(this, 1000);
         }
     };
+
+    // Đợt 4 (v9): hộp thoại link hỗ trợ một lần + lịch sử kết nối.
+    private void showInviteDialog() {
+        final String link = HostService.inviteLink;
+        if (link == null || link.isEmpty() || isFinishing()) return;
+        new AlertDialog.Builder(this)
+                .setTitle("🔗 Link hỗ trợ một lần")
+                .setMessage(link + "\n\n" + HostService.inviteExpText
+                        + ". Người nhận mở link bằng trình duyệt là vào "
+                        + "xem/điều khiển ngay, không cần cài app. Đứt kết "
+                        + "nối là link hết dùng — tạo link mới nếu cần.")
+                .setPositiveButton("Sao chép link", (d, w) -> {
+                    ClipboardManager cm = (ClipboardManager)
+                            getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null) {
+                        cm.setPrimaryClip(ClipData.newPlainText("dkx-invite", link));
+                        toast("Đã sao chép link hỗ trợ một lần");
+                    }
+                })
+                .setNeutralButton("Chia sẻ…", (d, w) -> {
+                    Intent share = new Intent(Intent.ACTION_SEND);
+                    share.setType("text/plain");
+                    share.putExtra(Intent.EXTRA_TEXT,
+                            "Mở link này để hỗ trợ điều khiển máy của tôi "
+                                    + "(dùng một lần, trong 30 phút): " + link);
+                    try {
+                        startActivity(Intent.createChooser(share,
+                                "Gửi link hỗ trợ một lần"));
+                    } catch (Exception e) {
+                        toast("Không mở được chia sẻ — hãy sao chép link");
+                    }
+                })
+                .setNegativeButton("Đóng", null)
+                .show();
+    }
+
+    private void showHistoryDialog() {
+        if (isFinishing()) return;
+        new AlertDialog.Builder(this)
+                .setTitle("🕘 Lịch sử kết nối")
+                .setMessage(HostService.historyText.isEmpty()
+                        ? "Chưa có sự kiện nào cho mã này."
+                        : HostService.historyText)
+                .setPositiveButton("Đóng", null)
+                .show();
+    }
 
     private boolean batteryExempt() {
         try {

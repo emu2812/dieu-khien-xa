@@ -68,7 +68,7 @@ public class ViewerService extends Service {
         }
         Intent open = new Intent(this, ViewerActivity.class);
         open.putExtra("code", code);
-        open.putExtra("pass", pass);
+        if (pass != null && !pass.isEmpty()) open.putExtra("pass", pass);
         open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK
                 | Intent.FLAG_ACTIVITY_CLEAR_TOP
                 | Intent.FLAG_ACTIVITY_SINGLE_TOP);

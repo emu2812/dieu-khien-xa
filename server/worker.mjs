@@ -37,6 +37,8 @@ const PAGE = `<!DOCTYPE html>
   #screen { max-width:100%; max-height:72vh; display:none; pointer-events:none; }
   #placeholder { color:#64748b; text-align:center; padding:44px 18px; font-size:15px; line-height:1.6; }
   #peerInfo { font-size:13px; color:#94a3b8; margin-top:8px; min-height:17px; }
+  #roleInfo { font-size:15px; font-weight:600; margin-top:6px; min-height:20px; }
+  #roleInfo.control { color:#22c55e; } #roleInfo.viewonly { color:#eab308; }
   .btns { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
   .btns button { flex:1 1 auto; }
   .keys button { padding:9px 10px; font-size:14px; min-height:40px; }
@@ -69,6 +71,7 @@ const PAGE = `<!DOCTYPE html>
     </div>
     <div id="status"><span class="dot" id="dot"></span><span id="statusText">Chưa kết nối. Mở app trên máy cần điều khiển, lấy mã và mật khẩu rồi nhập vào đây.</span></div>
     <div id="peerInfo"></div>
+    <div id="roleInfo"></div>
   </div>
 
   <div id="screenWrap" tabindex="0">
@@ -129,6 +132,7 @@ const PAGE = `<!DOCTYPE html>
       <button id="btnFullscreen">⛶ Toàn màn hình</button>
       <button id="btnShot">📷 Chụp màn hình máy kia</button>
       <button id="btnRecord">⏺ Quay phiên</button>
+      <button id="btnPrint">🖨 In màn hình</button>
       <span id="latency" class="hint"></span>
     </div>
     <div class="btns" style="margin-top:10px">
@@ -172,6 +176,9 @@ const PAGE = `<!DOCTYPE html>
   var ws = null, connected = false, manualClose = false, reconnectTimer = null;
   var reconnectDelay = 1000, pingTimer = null, lastUrl = null, frames = 0, fpsTimer = null;
   var peerName = "", peerKind = "", peerScreens = 1, curScreen = 0;
+  var roleControl = true, viewersCount = 0;
+  var inviteMode = false, inviteToken = null, invitePassMem = null, inviteDead = false;
+  var pendingEnc = [];  // gói mã hóa đến trước khi có khóa (vd trước invite-ok)
   try { $("code").value = localStorage.getItem("dkx_code") || ""; $("pass").value = localStorage.getItem("dkx_pass") || ""; } catch (e) {}
 
   function setStatus(text, cls) {
@@ -179,6 +186,7 @@ const PAGE = `<!DOCTYPE html>
     $("dot").className = "dot" + (cls ? " " + cls : "");
   }
   function send(obj) {
+    if (!roleControl && ["chat", "ping", "ping2"].indexOf(obj.t) < 0) return false;
     if (window.__dkxSendRaw) return window.__dkxSendRaw(obj);
     if (ws && ws.readyState === 1) { ws.send(JSON.stringify(obj)); return true; }
     return false;
@@ -193,12 +201,26 @@ const PAGE = `<!DOCTYPE html>
       setStatus("Nhập đủ mã 6 số và mật khẩu 4-8 số.", "err"); return;
     }
     try { localStorage.setItem("dkx_code", code); localStorage.setItem("dkx_pass", pass); } catch (e) {}
-    manualClose = false;
+    inviteMode = false; inviteToken = null; invitePassMem = null;
     if (window.__dkxSetupEnc) window.__dkxSetupEnc(code, pass);
-    if (ws) { try { ws.close(); } catch (e) {} ws = null; }
     var proto = location.protocol === "https:" ? "wss:" : "ws:";
-    var url = proto + "//" + location.host + "/ws?role=viewer&code=" + code + "&pass=" + pass;
-    setStatus("Đang kết nối tới máy " + code + "…", "wait");
+    openSocket(proto + "//" + location.host + "/ws?role=viewer&code=" + code + "&pass=" + pass, code);
+  }
+  function connectInvite(token) {
+    var code = token.slice(0, 6);
+    inviteMode = true; inviteToken = token; invitePassMem = null;
+    $("code").value = code; $("pass").value = "";
+    if (window.__dkxSetupEnc) window.__dkxSetupEnc(code, null);
+    var proto = location.protocol === "https:" ? "wss:" : "ws:";
+    openSocket(proto + "//" + location.host + "/ws?role=viewer&code=" + code +
+      "&invite=" + encodeURIComponent(token), code);
+  }
+  function openSocket(url, code) {
+    manualClose = false; inviteDead = false; pendingEnc = [];
+    roleControl = true; viewersCount = 0; updateRoleInfo(); applyRoleLock();
+    if (ws) { try { ws.close(); } catch (e) {} ws = null; }
+    setStatus(inviteMode ? "Đang kết nối bằng link mời tới máy " + code + "…"
+      : "Đang kết nối tới máy " + code + "…", "wait");
     if (document.activeElement) document.activeElement.blur();
     ws = new WebSocket(url);
     ws.binaryType = "arraybuffer";
@@ -206,7 +228,7 @@ const PAGE = `<!DOCTYPE html>
       connected = true; reconnectDelay = 1000;
       $("btnConnect").disabled = true; $("btnDisconnect").disabled = false;
       setStatus("Đã vào phòng, đang chờ máy kia gửi hình…", "wait");
-      if (audioOn) send({ t: "audio", on: true });
+      if (audioOn && roleControl) send({ t: "audio", on: true });
       clearInterval(pingTimer);
       pingTimer = setInterval(function () { send({ t: "ping" }); }, 20000);
       clearInterval(fpsTimer); frames = 0;
@@ -219,6 +241,11 @@ const PAGE = `<!DOCTYPE html>
       if (typeof ev.data !== "string") {
         var rawBuf = new Uint8Array(ev.data);
         if (rawBuf.length && rawBuf[0] === 0xEE && window.__dkxDecryptBinary) {
+          if (window.__dkxEncState && !window.__dkxEncState().ready) {
+            pendingEnc.push(ev.data);
+            if (pendingEnc.length > 200) pendingEnc.shift();
+            return;
+          }
           var self1 = ws;
           window.__dkxDecryptBinary(rawBuf).then(function (pt) {
             if (pt && self1.onmessage) self1.onmessage({ data: pt.buffer });
@@ -239,11 +266,17 @@ const PAGE = `<!DOCTYPE html>
         img.src = url2;
         img.style.display = "block";
         $("placeholder").style.display = "none";
-        if (connected) setStatus("Đang điều khiển máy " + code + ".", "on");
+        if (connected) setStatus(roleControl ? "Đang điều khiển máy " + code + "."
+          : "Đang xem máy " + code + " (chỉ xem).", "on");
         return;
       }
       var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
       if (m.t === "enc" && window.__dkxDecryptText) {
+        if (window.__dkxEncState && !window.__dkxEncState().ready) {
+          pendingEnc.push(ev.data);
+          if (pendingEnc.length > 200) pendingEnc.shift();
+          return;
+        }
         var self2 = ws;
         window.__dkxDecryptText(m).then(function (inner) {
           if (inner && self2.onmessage) self2.onmessage({ data: JSON.stringify(inner) });
@@ -251,7 +284,14 @@ const PAGE = `<!DOCTYPE html>
         return;
       }
       if (m.t === "ls-result" && window.__dkxLsResult) { window.__dkxLsResult(m); return; }
-      if (m.t === "info") {
+      if (m.t === "invite-ok") {
+        // Pass chỉ giữ trong bộ nhớ để suy khóa mã hóa: không hiện, không lưu.
+        invitePassMem = m.pass || "";
+        if (window.__dkxSetupEnc) window.__dkxSetupEnc(m.code || code, invitePassMem);
+        setStatus("Link mời hợp lệ, đang vào phòng máy " + code + "…", "wait");
+      } else if (m.t === "role") {
+        handleRole(m);
+      } else if (m.t === "info") {
         peerName = (m.name || "Máy kia") + (m.kind === "phone" ? " (điện thoại)" : m.kind === "pc" ? " (máy tính)" : "")
           + (m.w && m.h ? " · " + m.w + "×" + m.h : "");
         $("peerInfo").textContent = peerName;
@@ -276,14 +316,27 @@ const PAGE = `<!DOCTYPE html>
         window.__dkxOnText(m);
       } else if (m.t === "err") {
         manualClose = true;
-        setStatus(m.m || "Không kết nối được. Kiểm tra lại mã và mật khẩu.", "err");
+        if (inviteMode) {
+          inviteDead = true;
+          setStatus((m.m || "Link mời không dùng được.") +
+            " Cần xin link mời mới để vào lại.", "err");
+        } else {
+          setStatus(m.m || "Không kết nối được. Kiểm tra lại mã và mật khẩu.", "err");
+        }
       }
     };
     ws.onclose = function () {
       connected = false; peerKind = "";
       clearInterval(pingTimer); clearInterval(fpsTimer);
       $("btnConnect").disabled = false; $("btnDisconnect").disabled = true;
-      if (!manualClose) {
+      var wasInvite = inviteMode;
+      roleControl = true; viewersCount = 0; updateRoleInfo(); applyRoleLock();
+      if (wasInvite) {
+        // Link mời chỉ dùng một lần: không tự kết nối lại bằng pass đã nhận.
+        if (!manualClose && !inviteDead)
+          setStatus("Đã đứt kết nối. Link mời chỉ dùng một lần nên cần xin link mời mới để vào lại.", "err");
+        inviteMode = false; inviteToken = null; invitePassMem = null; pendingEnc = [];
+      } else if (!manualClose) {
         setStatus("Mất kết nối, tự kết nối lại sau " + Math.round(reconnectDelay / 1000) + " giây…", "wait");
         clearTimeout(reconnectTimer);
         reconnectTimer = setTimeout(connect, reconnectDelay);
@@ -297,7 +350,8 @@ const PAGE = `<!DOCTYPE html>
   $("btnDisconnect").addEventListener("click", function () {
     manualClose = true; clearTimeout(reconnectTimer);
     if (ws) { try { ws.close(); } catch (e) {} ws = null; }
-    setStatus("Đã ngắt kết nối.", "");
+    setStatus(inviteMode ? "Đã ngắt kết nối. Link mời đã dùng một lần, cần xin link mới nếu muốn vào lại."
+      : "Đã ngắt kết nối.", "");
     $("btnConnect").disabled = false; $("btnDisconnect").disabled = true;
   });
   ["code", "pass"].forEach(function (id) {
@@ -314,7 +368,7 @@ const PAGE = `<!DOCTYPE html>
              y: round4(clamp01((e.clientY - r.top) / r.height)) };
   }
   wrap.addEventListener("pointerdown", function (e) {
-    if (!connected || img.style.display === "none") return;
+    if (!connected || !roleControl || img.style.display === "none") return;
     var p = posOf(e); if (!p) return;
     if (document.activeElement) document.activeElement.blur();
     wrap.focus();
@@ -332,7 +386,7 @@ const PAGE = `<!DOCTYPE html>
   });
   var lastHover = 0;
   wrap.addEventListener("pointermove", function (e) {
-    if (!drag && e.pointerType === "mouse" && connected && peerKind === "pc" && img.style.display !== "none") {
+    if (!drag && e.pointerType === "mouse" && connected && roleControl && peerKind === "pc" && img.style.display !== "none") {
       if (Date.now() - lastHover > 50) {
         lastHover = Date.now();
         var hp = posOf(e); if (hp) send({ t: "move", x: hp.x, y: hp.y });
@@ -356,6 +410,7 @@ const PAGE = `<!DOCTYPE html>
     e.preventDefault();
   });
   function endDrag(e, cancelled) {
+    if (!roleControl) { drag = null; return; }
     if (!drag || e.pointerId !== drag.id) return;
     var p = posOf(e) || { x: drag.x, y: drag.y };
     var dt = Date.now() - drag.t0;
@@ -379,7 +434,7 @@ const PAGE = `<!DOCTYPE html>
   wrap.addEventListener("pointercancel", function (e) { endDrag(e, true); });
   wrap.addEventListener("contextmenu", function (e) {
     e.preventDefault();
-    if (!connected) return;
+    if (!connected || !roleControl) return;
     var p = posOf(e);
     if (p && peerKind === "pc") send({ t: "move", x: p.x, y: p.y });
     send({ t: "btn", b: "right" });
@@ -387,7 +442,7 @@ const PAGE = `<!DOCTYPE html>
   var lastWheel = 0;
   wrap.addEventListener("wheel", function (e) {
     e.preventDefault();
-    if (!connected || Date.now() - lastWheel < 90) return;
+    if (!connected || !roleControl || Date.now() - lastWheel < 90) return;
     lastWheel = Date.now();
     var wp = posOf(e); if (wp && peerKind === "pc") send({ t: "move", x: wp.x, y: wp.y });
     send({ t: "btn", b: e.deltaY < 0 ? "scrollup" : "scrolldown" });
@@ -433,7 +488,7 @@ const PAGE = `<!DOCTYPE html>
   }
 
   document.addEventListener("keydown", function (e) {
-    if (!connected) return;
+    if (!connected || !roleControl) return;
     var tag = (document.activeElement || {}).tagName;
     if (tag === "INPUT" || tag === "TEXTAREA") return;
     var special = ["Enter", "Backspace", "Tab", "Escape", "ArrowUp", "ArrowDown",
@@ -533,6 +588,7 @@ const PAGE = `<!DOCTYPE html>
     }
   }
   function queueSendFile(file) {
+    if (!roleControl) { fileProgress("Bạn đang chỉ xem, không gửi được file.", null); return; }
     if (!connected) { fileProgress("Chưa kết nối, chưa gửi được file.", null); return; }
     if (file.size > MAX_FILE) {
       fileProgress("File " + file.name + " nặng " + fmtBytes(file.size) +
@@ -628,7 +684,8 @@ const PAGE = `<!DOCTYPE html>
       audioNext = 0;
       if (!peerAudio) fileProgress("Đã yêu cầu bật tiếng. Nếu máy kia không phát được âm thanh sẽ không nghe thấy gì.", null);
     }
-    send({ t: "audio", on: audioOn });
+    if (roleControl) send({ t: "audio", on: audioOn });
+    else if (audioOn) fileProgress("Đang nghe tiếng máy kia nếu người điều khiển đã bật tiếng (chỉ xem không bật/tắt tiếng ở máy kia được).", null);
     updateAudioBtn();
   });
   function onAudioChunk(buf) {
@@ -675,7 +732,7 @@ const PAGE = `<!DOCTYPE html>
   renderDevices();
   $("btnSaveDev").addEventListener("click", function () {
     var name = $("devName").value.trim() || "Máy " + $("code").value;
-    var code = $("code").value.replace(/\D/g, ""), pass = $("pass").value.replace(/\D/g, "");
+    var code = $("code").value.replace(/\\D/g, ""), pass = $("pass").value.replace(/\\D/g, "");
     if (code.length !== 6 || pass.length < 4) { setStatus("Nhập mã và mật khẩu trước khi lưu.", "err"); return; }
     var list = loadDevices().filter(function (d) { return d.code !== code; });
     list.push({ name: name, code: code, pass: pass });
@@ -683,9 +740,16 @@ const PAGE = `<!DOCTYPE html>
     $("devName").value = ""; renderDevices();
     setStatus("Đã lưu " + name + " vào danh bạ.", "ok");
   });
+  // Link mời một lần: #invite=NNNNNN-XXXXXXXXXX mở là kết nối ngay, không cần pass.
   // Link QR: #code=XXXXXX&pass=YYYY mở là điền sẵn và kết nối.
   (function () {
-    var m = /code=(\d{6}).*pass=(\d{4,8})/.exec(location.hash || "");
+    var inv = /invite=(\\d{6}-[A-Za-z0-9]{10})/.exec(location.hash || "");
+    if (inv) {
+      try { history.replaceState(null, "", location.pathname + location.search); } catch (e) {}
+      connectInvite(inv[1]);
+      return;
+    }
+    var m = /code=(\\d{6}).*pass=(\\d{4,8})/.exec(location.hash || "");
     if (m) { $("code").value = m[1]; $("pass").value = m[2]; connect(); }
   })();
   var lastClip = "";
@@ -761,7 +825,7 @@ const PAGE = `<!DOCTYPE html>
   $("btnSysShutdown").addEventListener("click", function () { sysCmd("shutdown", "Tắt máy kia ngay?"); });
   function chatLine(who, text) {
     var el = $("chatLog");
-    el.textContent += (el.textContent ? "\n" : "") + who + ": " + text;
+    el.textContent += (el.textContent ? "\\n" : "") + who + ": " + text;
   }
   function sendChat() {
     var s = $("chatTxt").value.trim(); if (!s) return;
@@ -797,6 +861,7 @@ const PAGE = `<!DOCTYPE html>
   });
   var micStream = null, micCtx = null, micNode = null;
   $("btnMic").addEventListener("click", function () {
+    if (!roleControl && !micStream) { setStatus("Bạn đang chỉ xem, không bật được micro.", "err"); return; }
     if (micStream) {
       micStream.getTracks().forEach(function (t) { t.stop(); });
       if (micCtx) micCtx.close();
@@ -834,8 +899,63 @@ const PAGE = `<!DOCTYPE html>
       $("btnMic").textContent = "🔇 Tắt micro";
     }).catch(function () { setStatus("Không mở được micro, kiểm tra quyền trình duyệt.", "err"); });
   });
+  // ---- Vai trò điều khiển / chỉ xem + in màn hình (v9) ----
+  function updateRoleInfo() {
+    var el = $("roleInfo");
+    if (!connected && !viewersCount) { el.textContent = ""; el.className = ""; return; }
+    el.textContent = (roleControl ? "Bạn điều khiển" :
+      "Chỉ xem — người vào trước đang điều khiển") +
+      " · " + viewersCount + " người đang xem";
+    el.className = roleControl ? "control" : "viewonly";
+  }
+  function applyRoleLock() {
+    var lock = !roleControl;
+    var ids = ["txt", "btnText", "btnPickFile", "btnBrowse", "btnMic", "btnScreen",
+      "btnViewOnly", "btnLockInput", "btnBlank", "btnClip",
+      "btnSysLock", "btnSysRestart", "btnSysShutdown", "fileInput"];
+    ids.forEach(function (id) { var el = $(id); if (el) el.disabled = lock; });
+    document.querySelectorAll("[data-btn], [data-quality], #keyBtns button")
+      .forEach(function (b) { b.disabled = lock; });
+    // Chat, in màn hình, toàn màn hình, chụp/quay, nghe tiếng cục bộ vẫn dùng được.
+  }
+  function handleRole(m) {
+    var wasControl = roleControl;
+    roleControl = !!m.control;
+    viewersCount = m.viewers || viewersCount;
+    if (!roleControl && micStream) $("btnMic").click();  // tắt micro trước khi khóa nút
+    updateRoleInfo(); applyRoleLock();
+    if (window.__dkxRoleChanged) window.__dkxRoleChanged(roleControl);
+    if (!wasControl && roleControl && connected) {
+      setStatus("Người điều khiển trước đã rời, bạn được thăng quyền điều khiển.", "on");
+      if (audioOn) send({ t: "audio", on: true });
+    } else if (wasControl && !roleControl && connected) {
+      setStatus("Bạn đang chỉ xem — người vào trước đang điều khiển.", "wait");
+    }
+  }
+  $("btnPrint").addEventListener("click", function () {
+    if (img.style.display === "none" || !img.naturalWidth) {
+      setStatus("Chưa có hình máy kia để in.", "err"); return;
+    }
+    var canvas = document.createElement("canvas");
+    canvas.width = img.naturalWidth; canvas.height = img.naturalHeight;
+    canvas.getContext("2d").drawImage(img, 0, 0);
+    var dataUrl = canvas.toDataURL("image/jpeg", 0.92);
+    var frame = document.createElement("iframe");
+    frame.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0";
+    document.body.appendChild(frame);
+    var doc = frame.contentWindow.document;
+    doc.open();
+    doc.write("<html><head><title>Màn hình máy kia</title><style>" +
+      "@page{margin:10mm}body{margin:0}img{max-width:100%}</style></head>" +
+      "<body><img src='" + dataUrl + "'></body></html>");
+    doc.close();
+    setTimeout(function () {
+      try { frame.contentWindow.focus(); frame.contentWindow.print(); } catch (e) {}
+      setTimeout(function () { frame.remove(); }, 60000);
+    }, 250);
+  });
   // ---- Mã hóa đầu-cuối AES-256-GCM (v8) ----
-  var encKey = null, encOn = false, encChain = Promise.resolve();
+  var encKey = null, encOn = false, encChain = Promise.resolve(), wantEnc = false;
   function b64encode(buf) {
     var bytes = new Uint8Array(buf), s = "";
     for (var i = 0; i < bytes.length; i += 0x8000)
@@ -849,11 +969,25 @@ const PAGE = `<!DOCTYPE html>
   }
   function setupEnc(code, pass) {
     encOn = false; encKey = null;
+    if (!pass) { wantEnc = false; return; }  // link mời: chờ invite-ok mới có pass
+    if (!inviteMode) wantEnc = false;
     if (!window.crypto || !crypto.subtle) return;
     crypto.subtle.digest("SHA-256", new TextEncoder().encode("dkx1:" + code + ":" + pass))
       .then(function (h) { return crypto.subtle.importKey("raw", h, "AES-GCM", false, ["encrypt", "decrypt"]); })
-      .then(function (k) { encKey = k; }).catch(function () {});
+      .then(function (k) {
+        encKey = k;
+        if (wantEnc && roleControl) window.__dkxEnableEnc();
+        window.__dkxFlushEnc();
+      }).catch(function () {});
   }
+  window.__dkxFlushEnc = function () {
+    var q = pendingEnc; pendingEnc = [];
+    q.forEach(function (data) { if (ws && ws.onmessage) ws.onmessage({ data: data }); });
+  };
+  window.__dkxRoleChanged = function (control) {
+    if (!control) { encOn = false; return; }
+    if (wantEnc) window.__dkxEnableEnc();
+  };
   function encEncrypt(dataBytes) {
     var nonce = crypto.getRandomValues(new Uint8Array(12));
     return crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce }, encKey, dataBytes)
@@ -869,14 +1003,17 @@ const PAGE = `<!DOCTYPE html>
   window.__dkxSetupEnc = setupEnc;
   window.__dkxEncState = function () { return { on: encOn, ready: !!encKey }; };
   window.__dkxEnableEnc = function () {
-    if (!encKey || encOn) return;
+    wantEnc = true;
+    if (!roleControl || !encKey || encOn) return;
     encOn = true;
     if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: "enc-on" }));
     setStatus("Đã bật mã hóa đầu-cuối cho phiên này.", "ok");
   };
   window.__dkxSendRaw = function (obj) {
     if (!ws || ws.readyState !== 1) return false;
-    if (!encOn || !encKey) { ws.send(JSON.stringify(obj)); return true; }
+    if (!roleControl && ["chat", "ping", "ping2"].indexOf(obj.t) < 0) return false;
+    // Chỉ xem: chat/ping/ping2 gửi dạng thường để máy chủ cho qua và host nhận được.
+    if (!encOn || !encKey || !roleControl) { ws.send(JSON.stringify(obj)); return true; }
     var plain = new TextEncoder().encode(JSON.stringify(obj));
     encChain = encChain.then(function () { return encEncrypt(plain); }).then(function (out) {
       if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: "enc", d: b64encode(out.buffer) }));
@@ -884,7 +1021,7 @@ const PAGE = `<!DOCTYPE html>
     return true;
   };
   window.__dkxSendBinary = function (buf) {
-    if (!ws || ws.readyState !== 1) return;
+    if (!ws || ws.readyState !== 1 || !roleControl) return;
     if (!encOn || !encKey) { ws.send(buf); return; }
     var bytes = new Uint8Array(buf);
     encChain = encChain.then(function () { return encEncrypt(bytes); }).then(function (out) {
@@ -908,6 +1045,7 @@ const PAGE = `<!DOCTYPE html>
   // ---- Duyệt file máy kia (v8) ----
   var lsPath = "";
   function lsRequest(path) {
+    if (!roleControl) { setStatus("Bạn đang chỉ xem, không duyệt được file máy kia.", "err"); return; }
     lsPath = path || "";
     if (!send({ t: "ls", path: lsPath })) setStatus("Chưa kết nối.", "err");
   }
@@ -923,7 +1061,7 @@ const PAGE = `<!DOCTYPE html>
     up.textContent = "⬆ Thư mục cha";
     up.addEventListener("click", function () {
       var p = lsPath.replace(/[\\/]+$/, "");
-      var i = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\"));
+      var i = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\\\"));
       lsRequest(i > 0 ? p.slice(0, i) : "");
     });
     box.appendChild(up);
@@ -932,7 +1070,7 @@ const PAGE = `<!DOCTYPE html>
       b.textContent = (it.dir ? "📁 " : "📄 ") + it.name + (it.dir ? "" : " (" + fmtBytes(it.size || 0) + ")");
       b.style.display = "block"; b.style.marginTop = "6px"; b.style.textAlign = "left";
       b.addEventListener("click", function () {
-        var sep = lsPath && !/[\\/]$/.test(lsPath) ? (lsPath.indexOf("\\") >= 0 ? "\\" : "/") : "";
+        var sep = lsPath && !/[\\/]$/.test(lsPath) ? (lsPath.indexOf("\\\\") >= 0 ? "\\\\" : "/") : "";
         var full = lsPath + sep + it.name;
         if (it.dir) lsRequest(full);
         else if (send({ t: "getfile", path: full }))
@@ -955,10 +1093,13 @@ function jsonErr(ws, message) {
   try { ws.close(4003, "error"); } catch (e) {}
 }
 
+
 export class RelayRoom {
   constructor(state, env) {
     this.state = state;
     this.env = env;
+    this._histChain = Promise.resolve();
+    this._closed = new WeakSet();
   }
 
   sockets(role) {
@@ -969,17 +1110,68 @@ export class RelayRoom {
     try { return ws.deserializeAttachment() || {}; } catch (e) { return {}; }
   }
 
-  notifyPeer(role, on) {
-    const msg = JSON.stringify({ t: "peer", on: !!on });
-    for (const ws of this.sockets(role)) {
-      try { ws.send(msg); } catch (e) {}
+  sendJson(ws, obj) {
+    try { ws.send(JSON.stringify(obj)); } catch (e) {}
+  }
+
+  // Viewer xếp theo thứ tự vào phòng (seq trong attachment): đầu tiên điều khiển.
+  viewersSorted(exclude) {
+    return this.sockets("viewer")
+      .filter((ws) => ws !== exclude)
+      .slice()
+      .sort((a, b) => (this.attachment(a).seq || 0) - (this.attachment(b).seq || 0));
+  }
+
+  isController(ws) {
+    const vs = this.viewersSorted();
+    return vs.length > 0 && vs[0] === ws;
+  }
+
+  sendRoles(exclude) {
+    const vs = this.viewersSorted(exclude);
+    vs.forEach((ws, i) => {
+      this.sendJson(ws, { t: "role", control: i === 0, viewers: vs.length });
+    });
+  }
+
+  notifyHostPeer(on, via, viewers) {
+    const n = viewers === undefined ? this.sockets("viewer").length : viewers;
+    for (const ws of this.sockets("host")) {
+      this.sendJson(ws, { t: "peer", on: !!on, viewers: n, via: via || "direct" });
     }
+  }
+
+  notifyViewersPeer(on) {
+    const n = this.sockets("viewer").length;
+    for (const ws of this.sockets("viewer")) {
+      this.sendJson(ws, { t: "peer", on: !!on, viewers: n });
+    }
+  }
+
+  // Lịch sử tối đa 50 sự kiện/code, không lưu IP/mật khẩu/nội dung.
+  // Xếp hàng ghi để các sự kiện gần nhau không ghi đè lẫn nhau.
+  recordHistory(ev, via, viewers) {
+    const item = {
+      ts: Date.now(),
+      ev: ev,
+      viewers: viewers === undefined ? this.sockets("viewer").length : viewers,
+    };
+    if (via) item.via = via;
+    const run = async () => {
+      const items = (await this.state.storage.get("history")) || [];
+      items.push(item);
+      await this.state.storage.put("history", items.slice(-50));
+    };
+    this._histChain = this._histChain.then(run, run);
+    return this._histChain;
   }
 
   async fetch(request) {
     const url = new URL(request.url);
     const role = url.searchParams.get("role");
+    const code = url.searchParams.get("code") || "";
     const pass = url.searchParams.get("pass") || "";
+    const invite = url.searchParams.get("invite") || "";
     if (role !== "host" && role !== "viewer") {
       return new Response("role không hợp lệ", { status: 400 });
     }
@@ -990,59 +1182,116 @@ export class RelayRoom {
     const pair = new WebSocketPair();
     const client = pair[0];
     const server = pair[1];
+    const fail = (message) => {
+      this.state.acceptWebSocket(server);
+      jsonErr(server, message);
+      return new Response(null, { status: 101, webSocket: client });
+    };
 
     const hosts = this.sockets("host");
     const viewers = this.sockets("viewer");
+    let via = "direct";
+    let effectivePass = pass;
+    let inviteToken = null;
+    let inviteRecord = null;
 
     if (role === "viewer") {
       if (hosts.length === 0) {
-        this.state.acceptWebSocket(server);
-        jsonErr(server, "Mã không tồn tại hoặc máy kia chưa mở chế độ chờ kết nối.");
-        return new Response(null, { status: 101, webSocket: client });
+        return fail("Mã không tồn tại hoặc máy kia chưa mở chế độ chờ kết nối.");
       }
       const hostPass = this.attachment(hosts[0]).pass;
-      const failState = (await this.state.storage.get("fails")) || { n: 0, lockUntil: 0 };
-      if (Date.now() < failState.lockUntil) {
-        this.state.acceptWebSocket(server);
-        jsonErr(server, "Nhập sai mật khẩu quá nhiều lần, mã này tạm khóa 5 phút. Hãy đổi mã mới trên máy được điều khiển.");
-        return new Response(null, { status: 101, webSocket: client });
+      if (invite) {
+        // Link mời một lần thay mã+mật khẩu; token chưa bị tiêu thụ nếu
+        // phòng đầy hoặc host chưa mở (kiểm tra ở dưới/trên).
+        if (!/^\d{6}-[A-Za-z0-9]{10}$/.test(invite) || invite.slice(0, 6) !== code) {
+          return fail("Link mời không hợp lệ. Hãy xin link mời mới.");
+        }
+        inviteRecord = await this.state.storage.get("invite:" + invite);
+        if (!inviteRecord) {
+          return fail("Link mời không hợp lệ hoặc không tồn tại. Hãy xin link mời mới.");
+        }
+        if (inviteRecord.used) {
+          return fail("Link mời đã được dùng rồi. Hãy xin link mời mới.");
+        }
+        if (!inviteRecord.exp || inviteRecord.exp <= Date.now()) {
+          return fail("Link mời đã hết hạn. Hãy xin link mời mới.");
+        }
+        via = "invite";
+        inviteToken = invite;
+        effectivePass = hostPass;
+      } else {
+        const failState = (await this.state.storage.get("fails")) || { n: 0, lockUntil: 0 };
+        if (Date.now() < failState.lockUntil) {
+          return fail("Nhập sai mật khẩu quá nhiều lần, mã này tạm khóa 5 phút. Hãy đổi mã mới trên máy được điều khiển.");
+        }
+        if (pass !== hostPass) {
+          failState.n += 1;
+          if (failState.n >= 8) { failState.lockUntil = Date.now() + 5 * 60 * 1000; failState.n = 0; }
+          await this.state.storage.put("fails", failState);
+          await this.recordHistory("wrong-pass", "direct");
+          return fail("Sai mật khẩu.");
+        }
+        await this.state.storage.delete("fails");
       }
-      if (pass !== hostPass) {
-        failState.n += 1;
-        if (failState.n >= 8) { failState.lockUntil = Date.now() + 5 * 60 * 1000; failState.n = 0; }
-        await this.state.storage.put("fails", failState);
-        this.state.acceptWebSocket(server);
-        jsonErr(server, "Sai mật khẩu.");
-        return new Response(null, { status: 101, webSocket: client });
+      if (viewers.length >= 8) {
+        return fail("Phòng đã đủ 8 người xem, không vào thêm được nữa.");
       }
-      await this.state.storage.delete("fails");
+      if (inviteToken) {
+        inviteRecord.used = true;
+        inviteRecord.usedAt = Date.now();
+        await this.state.storage.put("invite:" + inviteToken, inviteRecord);
+      }
     } else {
       // host: nếu đang có host/viewer giữ pass khác thì mã đang bận.
       const existing = hosts[0] || viewers[0];
       if (existing && this.attachment(existing).pass !== pass) {
-        this.state.acceptWebSocket(server);
-        jsonErr(server, "Mã đang được máy khác dùng, hãy đổi mã khác.");
-        return new Response(null, { status: 101, webSocket: client });
+        await this.recordHistory("wrong-pass", "direct");
+        return fail("Mã đang được máy khác dùng, hãy đổi mã khác.");
+      }
+      // Chỉ host mới bị thay thế khi kết nối lại; viewer mới KHÔNG đá viewer cũ.
+      for (const old of hosts) {
+        try {
+          const a = this.attachment(old);
+          a.replaced = true;
+          old.serializeAttachment(a);
+        } catch (e) {}
+        try { old.close(4001, "replaced"); } catch (e) {}
       }
     }
 
-    // Thay thế kết nối cũ cùng vai trò.
-    for (const old of this.sockets(role)) {
-      try {
-        const a = this.attachment(old);
-        a.replaced = true;
-        old.serializeAttachment(a);
-      } catch (e) {}
-      try { old.close(4001, "replaced"); } catch (e) {}
-    }
-
+    const seq = role === "viewer"
+      ? viewers.reduce((mx, ws) => Math.max(mx, this.attachment(ws).seq || 0), 0) + 1
+      : 0;
     this.state.acceptWebSocket(server, [role]);
-    server.serializeAttachment({ role: role, pass: pass });
+    server.serializeAttachment({
+      role: role, pass: effectivePass, code: code, via: via,
+      seq: seq, joinedAt: Date.now(),
+    });
 
-    const other = role === "host" ? "viewer" : "host";
-    if (this.sockets(other).length > 0) {
-      try { server.send(JSON.stringify({ t: "peer", on: true })); } catch (e) {}
-      this.notifyPeer(other, true);
+    if (role === "viewer") {
+      const n = this.sockets("viewer").length;
+      if (via === "invite") {
+        // Pass chỉ để viewer suy khóa mã hóa trong bộ nhớ, gửi trước mọi
+        // tin từ host (peer báo host sau bước này).
+        this.sendJson(server, { t: "invite-ok", code: code, pass: effectivePass });
+        await this.recordHistory("invite-used", "invite", n);
+      }
+      await this.recordHistory("viewer-join", via, n);
+      this.sendJson(server, { t: "peer", on: true, viewers: n, via: via });
+      this.sendRoles();
+      this.notifyHostPeer(true, via, n);
+    } else {
+      if (code) await this.state.storage.put("code", code);
+      const vs = this.viewersSorted();
+      await this.recordHistory("host-join", "direct", vs.length);
+      if (vs.length > 0) {
+        this.sendJson(server, {
+          t: "peer", on: true, viewers: vs.length,
+          via: this.attachment(vs[0]).via || "direct",
+        });
+        this.notifyViewersPeer(true);
+        this.sendRoles();
+      }
     }
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -1056,10 +1305,55 @@ export class RelayRoom {
       let m = null;
       try { m = JSON.parse(message); } catch (e) {}
       if (m && m.t === "ping") {
-        try { ws.send(JSON.stringify({ t: "pong" })); } catch (e) {}
+        this.sendJson(ws, { t: "pong" });
+        return;
+      }
+      // invite/history: máy chủ chặn lại xử lý, không relay; chỉ host dùng được.
+      if (m && (m.t === "invite" || m.t === "history")) {
+        if (role !== "host") return;
+        if (m.t === "history") {
+          await this._histChain;
+          const items = (await this.state.storage.get("history")) || [];
+          this.sendJson(ws, { t: "history-result", items: items.slice().reverse() });
+          return;
+        }
+        const code = a.code || (await this.state.storage.get("code")) || "";
+        if (!/^\d{6}$/.test(code)) {
+          this.sendJson(ws, { t: "err", m: "Máy chủ không xác định được mã phòng để tạo link mời." });
+          return;
+        }
+        const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+        let token = null;
+        for (let attempt = 0; attempt < 10 && !token; attempt++) {
+          const rnd = new Uint8Array(10);
+          crypto.getRandomValues(rnd);
+          let suffix = "";
+          for (let i = 0; i < 10; i++) suffix += chars[rnd[i] % chars.length];
+          const cand = code + "-" + suffix;
+          if (!(await this.state.storage.get("invite:" + cand))) token = cand;
+        }
+        if (!token) {
+          this.sendJson(ws, { t: "err", m: "Không tạo được link mời, hãy thử lại." });
+          return;
+        }
+        const exp = Date.now() + 30 * 60 * 1000;
+        await this.state.storage.put("invite:" + token,
+          { exp: exp, used: false, createdAt: Date.now() });
+        await this.recordHistory("invite-created", "invite");
+        this.sendJson(ws, {
+          t: "invite-link", token: token,
+          url: "https://dieu-khien-xa.nguyenhailinh140101.workers.dev/#invite=" + token,
+          exp: exp,
+        });
         return;
       }
       if (message.length > 65536) return;
+      // Ép chỉ-xem ở máy chủ: viewer không điều khiển chỉ gửi được
+      // chat/ping2 (ping đã xử lý ở trên); chặn cả enc/enc-on vì máy chủ
+      // không đọc được nội dung đã mã hóa.
+      if (role === "viewer" && !this.isController(ws)) {
+        if (!m || (m.t !== "chat" && m.t !== "ping2")) return;
+      }
       const target = role === "viewer" ? "host" : "viewer";
       for (const peer of this.sockets(target)) {
         try { peer.send(message); } catch (e) {}
@@ -1067,9 +1361,9 @@ export class RelayRoom {
       return;
     }
 
-    // Binary v2 relay cả hai chiều: 0x01 JPEG + 0x03 âm thanh (host->viewer),
-    // 0x02 chunk file (hai chiều). Server không phân loại, chỉ chặn >4MB,
-    // không lưu lại.
+    // Binary relay: host phát tới mọi viewer; chỉ viewer điều khiển mới
+    // gửi binary (chunk file/micro) lên host. Chặn >4MB, không lưu lại.
+    if (role === "viewer" && !this.isController(ws)) return;
     const size = message.byteLength || message.length || 0;
     if (size > 4 * 1024 * 1024) return;
     const target = role === "viewer" ? "host" : "viewer";
@@ -1079,14 +1373,29 @@ export class RelayRoom {
   }
 
   async webSocketClose(ws, code, reason, wasClean) {
+    if (this._closed.has(ws)) return;
+    this._closed.add(ws);
     const a = this.attachment(ws);
     if (a.replaced) return;
     const role = a.role;
     if (role !== "host" && role !== "viewer") return;
-    // Nếu đã có kết nối mới cùng vai trò thì phía kia vẫn còn peer.
-    const remaining = this.sockets(role).filter((s) => s !== ws);
-    if (remaining.length > 0) return;
-    this.notifyPeer(role === "host" ? "viewer" : "host", false);
+    if (role === "viewer") {
+      const remaining = this.viewersSorted(ws);
+      await this.recordHistory("viewer-leave", a.via || "direct", remaining.length);
+      if (remaining.length > 0) {
+        // Còn người xem: thăng quyền cho người vào sớm nhất còn lại (qua
+        // role), host vẫn peer on để không đặt lại mã hóa giữa phiên.
+        this.sendRoles(ws);
+        this.notifyHostPeer(true, a.via || "direct", remaining.length);
+      } else {
+        this.notifyHostPeer(false, a.via || "direct", 0);
+      }
+      return;
+    }
+    // host rời (không phải bị thay thế): báo mọi viewer.
+    const remainingHosts = this.sockets("host").filter((s) => s !== ws);
+    if (remainingHosts.length > 0) return;
+    this.notifyViewersPeer(false);
     // Khi cả hai phía rời, không còn socket nào giữ pass nên trạng thái
     // pass tự sạch: host tiếp theo đăng ký pass mới cho code này.
   }
@@ -1127,8 +1436,13 @@ export default {
       const role = url.searchParams.get("role");
       const code = url.searchParams.get("code") || "";
       const pass = url.searchParams.get("pass") || "";
+      const invite = url.searchParams.get("invite") || "";
+      // Viewer cầm link mời hợp lệ (đúng dạng và khớp code) thì không bắt
+      // buộc pass; tính hợp lệ thật của token do Durable Object kiểm tra.
+      const inviteOk = role === "viewer" &&
+        /^\d{6}-[A-Za-z0-9]{10}$/.test(invite) && invite.slice(0, 6) === code;
       if ((role !== "host" && role !== "viewer") ||
-          !/^\d{6}$/.test(code) || !/^\d{4,8}$/.test(pass)) {
+          !/^\d{6}$/.test(code) || (!inviteOk && !/^\d{4,8}$/.test(pass))) {
         return new Response("Tham số kết nối không hợp lệ", { status: 400 });
       }
       if (request.headers.get("Upgrade") !== "websocket") {

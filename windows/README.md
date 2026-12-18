@@ -186,3 +186,39 @@ Phiên bản đang chạy hiện ngay ở đầu cửa sổ chương trình và 
   hệ thống nhạy cảm (thư mục Windows, thông tin đăng nhập, hồ sơ trình
   duyệt, `.ssh`, file hệ thống...) và đường dẫn mạng UNC bị chặn; mọi
   yêu cầu liệt kê/tải đều ghi vào nhật ký phiên.
+
+## Tính năng đợt 4 (giao thức v9, bản 9.0)
+
+- **Nhiều người xem / trình chiếu**: tối đa 8 người cùng vào xem máy này.
+  Người vào đầu tiên được điều khiển; người vào sau chỉ xem (máy chủ ép
+  quyền, họ không gửi được điều khiển/file/micro/clipboard/lệnh hệ thống).
+  Người điều khiển rời thì người vào sớm nhất còn lại được thăng quyền
+  điều khiển, phiên không đứt. Cửa sổ chương trình và bong bóng khay hệ
+  thống báo rõ mỗi lần có người vào thêm/rời: tổng số người đang xem và
+  người mới vào trực tiếp (mã + mật khẩu) hay bằng link mời một lần.
+  Mã hóa đầu-cuối và trạng thái phiên chỉ đặt lại khi người cuối cùng
+  rời, nên người vào thêm không làm mất phiên của người đang điều khiển.
+  Lưu ý: hình, tiếng máy, file gửi đi, chat và clipboard đồng bộ từ máy
+  này phát tới mọi người đang xem, không riêng người điều khiển.
+- **Link hỗ trợ một lần**: gõ `moi` trong cửa sổ chương trình, hoặc chuột
+  phải biểu tượng khay hệ thống → "Tạo link hỗ trợ một lần". Chương trình
+  xin máy chủ một link mở bằng trình duyệt (người xem không cần cài đặt,
+  không cần mã/mật khẩu), in link kèm hạn dùng và tự sao chép vào
+  clipboard để dán gửi ngay. Link dùng đúng một lần trong 30 phút; đứt
+  kết nối sau khi đã dùng thì phải xin link mới. Cảnh báo: về kỹ thuật,
+  người cầm link có thể trích xuất mật khẩu phòng từ phản hồi của máy
+  chủ, nên với người lạ hãy bật hỏi chấp nhận (`hoi`) và đổi mã/mật khẩu
+  sau phiên hỗ trợ.
+- **Lịch sử kết nối**: gõ `lichsu` để xem tối đa 50 sự kiện gần nhất của
+  mã máy này (máy này vào phòng, người xem vào/ra kèm đường vào và số
+  người, tạo/dùng link mời, nhập sai mật khẩu) kèm thời gian, mới nhất
+  trước. Máy chủ không lưu địa chỉ IP, mật khẩu hay nội dung phiên; chỉ
+  máy này (host) xem được lịch sử.
+- **Hỏi chấp nhận với nhiều người xem — giới hạn**: chế độ `hoi` chỉ hỏi
+  cho người đầu tiên của phiên (khi phòng đang trống). Người vào thêm
+  trong lúc phiên đang chạy, hoặc được thăng quyền điều khiển khi người
+  điều khiển rời, không bị hỏi riêng — giao thức hiện tại không cho máy
+  này chấp nhận/từ chối riêng từng người. Muốn kiểm soát chặt ai vào
+  được, đừng chia sẻ mã/mật khẩu rộng rãi và ưu tiên link mời một lần.
+- **In từ xa**: nút in khung hình đang xem nằm phía người xem (web/
+  Android); bản Windows host không cần làm gì thêm.

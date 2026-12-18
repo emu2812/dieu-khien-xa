@@ -45,6 +45,11 @@ public final class WsClient {
     // Chỉ bật sau bắt tay enc/enc-on; ping/pong với máy chủ giữ nguyên dạng thường.
     private volatile SecretKeySpec encKey;
     private final AtomicBoolean encActive = new AtomicBoolean(false);
+    // Đợt 4 (v9): viewer chỉ-xem bị máy chủ chặn gói enc, nên phía gửi
+    // phải tắt mã hóa (chat/ping2 đi dạng thường) trong khi phía nhận
+    // vẫn giải mã hình/tiếng/chat máy chủ phát tới. Được thăng quyền
+    // điều khiển thì bật lại.
+    private final AtomicBoolean sendEncEnabled = new AtomicBoolean(true);
 
     private Socket socket;
     private InputStream in;
@@ -81,6 +86,20 @@ public final class WsClient {
 
     /** Máy kia ngắt: tắt mã hóa để phiên sau bắt tay lại từ đầu. */
     public void resetEncryption() { encActive.set(false); }
+
+    /** Chỉ-xem: tắt mã hóa phía gửi; được điều khiển: bật lại. */
+    public void setSendEncryptionEnabled(boolean enabled) {
+        sendEncEnabled.set(enabled);
+    }
+
+    /**
+     * Gửi text dạng thường, không mã hóa kể cả khi mã hóa đang bật.
+     * Dùng cho tin máy chủ chặn lại xử lý (invite/history, v9) và
+     * chat/ping2 của viewer chỉ-xem (máy chủ chặn gói enc của họ).
+     */
+    public void sendPlainText(String text) {
+        sendFrame(0x1, text.getBytes(StandardCharsets.UTF_8));
+    }
 
     private byte[] encCrypt(int mode, byte[] nonce, byte[] data) throws Exception {
         Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
@@ -184,8 +203,12 @@ public final class WsClient {
     }
 
     public void sendText(String text) {
-        // ping giữ dạng thường cho máy chủ; mọi tin ngang hàng còn lại mã hóa khi đã bật.
-        if (encActive.get() && !"ping".equals(Json.str(text, "t"))) {
+        // ping/invite/history là tin cho máy chủ, giữ dạng thường để máy
+        // chủ chặn lại xử lý (v9); tin ngang hàng còn lại mã hóa khi đã bật.
+        String t = Json.str(text, "t");
+        if (encActive.get() && sendEncEnabled.get()
+                && !"ping".equals(t) && !"invite".equals(t)
+                && !"history".equals(t)) {
             byte[] wrapped = encryptPayload(text.getBytes(StandardCharsets.UTF_8));
             if (wrapped != null) {
                 sendFrame(0x1, ("{\"t\":\"enc\",\"d\":\""
@@ -198,6 +221,8 @@ public final class WsClient {
     }
 
     public void sendBinary(byte[] data) {
+        // Đang mã hóa mà phía gửi bị tắt (chỉ-xem): bỏ binary, không gửi thường.
+        if (encActive.get() && !sendEncEnabled.get()) return;
         if (encActive.get()) {
             byte[] wrapped = encryptPayload(data);
             if (wrapped != null) {
@@ -335,6 +360,15 @@ public final class WsClient {
             if ("enc-on".equals(t)) {
                 if (encKey != null) encActive.set(true);
                 return; // bắt tay nội bộ, không chuyển lên trên
+            }
+            if ("invite-ok".equals(t)) {
+                // Vào bằng link mời một lần (v9): máy chủ trả code+pass
+                // chỉ để suy khóa mã hóa trong bộ nhớ — không hiện,
+                // không lưu, không ghi log. Vẫn chuyển lên trên để giao
+                // diện báo trạng thái (phía trên không được hiện pass).
+                String c = Json.str(text, "code");
+                String p = Json.str(text, "pass");
+                if (c != null && p != null) setEncryption(c, p);
             }
             listener.onText(text);
         } else if (opcode == 0x2) {

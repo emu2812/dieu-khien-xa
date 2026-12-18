@@ -38,8 +38,14 @@ import android.view.WindowManager;
 
 import android.os.Environment;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -71,6 +77,15 @@ public class HostService extends Service {
     // Đợt 1 (v6): hỏi chấp nhận + chat, MainActivity đọc/hiển thị.
     public static volatile boolean pendingAccept;
     public static volatile String chatLog = "";
+    // Đợt 4 (v9): nhiều người xem, link mời một lần, lịch sử kết nối.
+    // MainActivity đọc các trường này (seq tăng mỗi lần có kết quả mới
+    // để hiện hộp thoại đúng một lần).
+    public static volatile int viewers;
+    public static volatile String inviteLink = "";
+    public static volatile String inviteExpText = "";
+    public static volatile int inviteSeq;
+    public static volatile String historyText = "";
+    public static volatile int historySeq;
     private static volatile HostService instance;
 
     /** MainActivity: chấp nhận/từ chối viewer đang chờ. */
@@ -92,6 +107,32 @@ public class HostService extends Service {
         String log = chatLog.isEmpty() ? line : chatLog + "\n" + line;
         if (log.length() > 4000) log = log.substring(log.length() - 4000);
         chatLog = log;
+    }
+
+    /**
+     * MainActivity: xin máy chủ cấp link hỗ trợ một lần (v9).
+     * Tin {"t":"invite"} phải đi dạng thường để máy chủ chặn lại,
+     * kể cả khi mã hóa đầu-cuối đang bật.
+     */
+    public static void requestInvite() {
+        HostService h = instance;
+        if (h == null || h.ws == null || !h.ws.isOpen()) {
+            status = "Chưa kết nối máy chủ — chưa tạo được link mời";
+            return;
+        }
+        status = "Đang tạo link hỗ trợ một lần…";
+        h.ws.sendPlainText("{\"t\":\"invite\"}");
+    }
+
+    /** MainActivity: xin lịch sử kết nối của mã này (v9, tin dạng thường). */
+    public static void requestHistory() {
+        HostService h = instance;
+        if (h == null || h.ws == null || !h.ws.isOpen()) {
+            status = "Chưa kết nối máy chủ — chưa xem được lịch sử";
+            return;
+        }
+        status = "Đang tải lịch sử kết nối…";
+        h.ws.sendPlainText("{\"t\":\"history\"}");
     }
 
     /** Called from MainActivity (SAF picker) while hosting. */
@@ -182,6 +223,9 @@ public class HostService extends Service {
         peerOn = false;
         peerApproved = false;
         pendingAccept = false;
+        viewers = 0;
+        inviteLink = "";
+        inviteExpText = "";
         viewOnly = false;
         blankOn = false;
         chatLog = "";
@@ -220,7 +264,7 @@ public class HostService extends Service {
                 ? new Notification.Builder(this, "host")
                 : new Notification.Builder(this);
         String state = pendingAccept ? "Có máy đang xin kết nối — chờ bạn chấp nhận"
-                : peerOn ? "Đang có người điều khiển"
+                : peerOn ? "Đang có " + Math.max(1, viewers) + " người xem"
                 : "Đang chờ kết nối";
         b.setContentTitle("Điều Khiển Xa đang chia sẻ màn hình")
                 .setContentText("Mã " + code + " — " + state
@@ -385,6 +429,7 @@ public class HostService extends Service {
                         peerOn = false;
                         peerApproved = false;
                         pendingAccept = false;
+                        viewers = 0;
                         stopAudio();
                         stopMicPlayback();
                         if (fileTransfer != null) fileTransfer.cancelAll();
@@ -434,7 +479,8 @@ public class HostService extends Service {
         pendingAccept = false;
         if (accept) {
             peerApproved = true;
-            status = "Máy khác đang điều khiển điện thoại này";
+            status = "Máy khác đang điều khiển điện thoại này ("
+                    + Math.max(1, viewers) + " người xem)";
             sendJson("{\"t\":\"accepted\"}");
             sendInfo();
         } else {
@@ -445,6 +491,63 @@ public class HostService extends Service {
         refreshNotification();
     }
 
+    private static String formatTime(long epochMs) {
+        return new SimpleDateFormat("HH:mm:ss dd/MM/yyyy", Locale.US)
+                .format(new Date(epochMs));
+    }
+
+    /** Tên sự kiện lịch sử (v9) -> tiếng Việt; tên lạ giữ nguyên để không mất tin. */
+    private static String historyEventVi(String ev) {
+        if (ev == null) return "Sự kiện";
+        String e = ev.toLowerCase(Locale.US);
+        if (e.contains("host") && (e.contains("join") || e.contains("on")
+                || e.contains("connect"))) return "Máy này bắt đầu chia sẻ";
+        if (e.contains("host")) return "Máy này ngừng chia sẻ";
+        if (e.contains("viewer") && (e.contains("leave") || e.contains("off")
+                || e.contains("disconnect") || e.contains("out"))) {
+            return "Người xem rời đi";
+        }
+        if (e.contains("viewer")) return "Người xem vào";
+        if (e.contains("invite") && (e.contains("use") || e.contains("used")
+                || e.contains("redeem"))) return "Link mời đã được dùng";
+        if (e.contains("invite")) return "Đã tạo link mời một lần";
+        if (e.contains("pass") || e.contains("auth") || e.contains("fail")
+                || e.contains("wrong") || e.contains("reject")) {
+            return "Thử kết nối sai mật khẩu";
+        }
+        return ev;
+    }
+
+    /** history-result (v9) -> danh sách chữ cho hộp thoại, mới nhất trước. */
+    private static String formatHistory(String json) {
+        try {
+            JSONObject o = new JSONObject(json);
+            JSONArray items = o.optJSONArray("items");
+            if (items == null || items.length() == 0) {
+                return "Chưa có sự kiện nào cho mã này.";
+            }
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject it = items.getJSONObject(i);
+                long ts = it.optLong("ts", 0);
+                if (sb.length() > 0) sb.append("\n");
+                sb.append(ts > 0 ? formatTime(ts) : "(không rõ giờ)")
+                        .append(" — ")
+                        .append(historyEventVi(it.optString("ev", "")));
+                String via = it.optString("via", "");
+                if ("invite".equals(via)) sb.append(" (qua link mời)");
+                else if ("direct".equals(via)) sb.append(" (trực tiếp)");
+                if (it.has("viewers")) {
+                    sb.append(" • ").append(it.optInt("viewers", 0))
+                            .append(" người xem");
+                }
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return "Không đọc được lịch sử kết nối máy chủ trả về.";
+        }
+    }
+
     private void systemChat(String text) {
         sendJson("{\"t\":\"chat\",\"s\":\"[Hệ thống] " + Json.esc(text) + "\"}");
     }
@@ -453,24 +556,56 @@ public class HostService extends Service {
         String t = Json.str(json, "t");
         if (t == null) return;
         switch (t) {
-            case "peer":
-                peerOn = Json.bool(json, "on");
-                if (peerOn) {
-                    if (askAcceptEnabled()) {
+            case "peer": {
+                // v9: peer on:true gửi mỗi khi một viewer vào (kèm
+                // viewers + via direct|invite); peer on:false chỉ khi
+                // viewer cuối cùng rời, nên không đặt lại mã hóa giữa phiên.
+                boolean on = Json.bool(json, "on");
+                String via = Json.str(json, "via");
+                if (on) {
+                    peerOn = true;
+                    viewers = Math.max(1, (int) Json.num(json, "viewers", 1));
+                    String viaText = "invite".equals(via)
+                            ? "qua link mời một lần" : "trực tiếp (mã + mật khẩu)";
+                    if (peerApproved) {
+                        // Người xem thêm vào giữa phiên: không hỏi lại,
+                        // gửi info để người mới nhận hình/vai trò.
+                        status = "Có thêm người vào xem " + viaText
+                                + " — đang có " + viewers + " người xem";
+                        mainHandler.post(() -> Toast.makeText(this,
+                                "👀 Có người vào xem " + viaText + " ("
+                                        + viewers + " người xem)",
+                                Toast.LENGTH_LONG).show());
+                        sendInfo();
+                    } else if (pendingAccept) {
+                        status = "Có máy xin kết nối " + viaText + " ("
+                                + viewers + " người đang chờ) — "
+                                + "bấm Chấp nhận hoặc Từ chối";
+                        sendJson("{\"t\":\"wait-accept\"}");
+                    } else if (askAcceptEnabled()) {
                         peerApproved = false;
                         pendingAccept = true;
-                        status = "Có máy xin kết nối — bấm Chấp nhận hoặc Từ chối";
+                        status = "Có máy xin kết nối " + viaText
+                                + " — bấm Chấp nhận hoặc Từ chối";
                         sendJson("{\"t\":\"wait-accept\"}");
                         mainHandler.post(() -> Toast.makeText(this,
-                                "Có máy xin điều khiển điện thoại này — "
-                                        + "mở app hoặc thông báo để Chấp nhận/Từ chối",
+                                "Có máy xin điều khiển điện thoại này " + viaText
+                                        + " — mở app hoặc thông báo để "
+                                        + "Chấp nhận/Từ chối",
                                 Toast.LENGTH_LONG).show());
                     } else {
                         peerApproved = true;
-                        status = "Máy khác đang điều khiển điện thoại này";
+                        status = "Máy khác đang điều khiển điện thoại này ("
+                                + viewers + " người xem, vào " + viaText + ")";
+                        mainHandler.post(() -> Toast.makeText(this,
+                                "👀 Có người vào xem " + viaText + " ("
+                                        + viewers + " người xem)",
+                                Toast.LENGTH_LONG).show());
                         sendInfo();
                     }
                 } else {
+                    peerOn = false;
+                    viewers = 0;
                     peerApproved = false;
                     pendingAccept = false;
                     viewOnly = false;
@@ -486,6 +621,33 @@ public class HostService extends Service {
                     if (fileTransfer != null) fileTransfer.cancelAll();
                 }
                 refreshNotification();
+                break;
+            }
+            case "invite-link": {
+                // Máy chủ cấp link hỗ trợ một lần (v9); MainActivity
+                // hiện hộp thoại kèm nút sao chép/chia sẻ khi seq đổi.
+                String url = Json.str(json, "url");
+                String token = Json.str(json, "token");
+                long exp = (long) Json.num(json, "exp", 0);
+                inviteLink = url != null ? url
+                        : "https://" + SERVER_HOST + "/#invite=" + token;
+                inviteExpText = exp > 0
+                        ? "Hết hạn lúc " + formatTime(exp)
+                                + " (dùng một lần, trong 30 phút)"
+                        : "Dùng một lần, trong 30 phút";
+                inviteSeq++;
+                status = "Đã tạo link hỗ trợ một lần — gửi cho người cần hỗ trợ";
+                mainHandler.post(() -> Toast.makeText(this,
+                        "🔗 Đã tạo link hỗ trợ một lần — mở app để sao chép/chia sẻ",
+                        Toast.LENGTH_LONG).show());
+                break;
+            }
+            case "history-result":
+                historyText = formatHistory(json);
+                historySeq++;
+                status = peerOn
+                        ? "Đang có " + Math.max(1, viewers) + " người xem"
+                        : "Đang chờ máy khác kết nối (mã " + code + ")";
                 break;
             case "audio":
                 if (!peerApproved) break;
@@ -933,6 +1095,7 @@ public class HostService extends Service {
         stopMicPlayback();
         if (fileTransfer != null) fileTransfer.cancelAll();
         peerOn = false;
+        viewers = 0;
         status = "";
         if (ws != null) ws.close();
         if (wsThread != null) wsThread.interrupt();
