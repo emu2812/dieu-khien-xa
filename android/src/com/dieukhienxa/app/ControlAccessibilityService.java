@@ -87,7 +87,7 @@ public class ControlAccessibilityService extends AccessibilityService {
     }
 
     public synchronized void move(float x, float y) {
-        if (currentStroke == null) { down(x, y); return; }
+        if (currentStroke == null) return; // hover (chuot di qua) khong phai cham
         if (strokeBusy) {
             pendingX = x; pendingY = y; hasPendingMove = true;
             return;

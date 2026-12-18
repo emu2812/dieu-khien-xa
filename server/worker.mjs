@@ -123,7 +123,7 @@ const PAGE = `<!DOCTYPE html>
   var $ = function (id) { return document.getElementById(id); };
   var ws = null, connected = false, manualClose = false, reconnectTimer = null;
   var reconnectDelay = 1000, pingTimer = null, lastUrl = null, frames = 0, fpsTimer = null;
-  var peerName = "";
+  var peerName = "", peerKind = "";
   try { $("code").value = localStorage.getItem("dkx_code") || ""; $("pass").value = localStorage.getItem("dkx_pass") || ""; } catch (e) {}
 
   function setStatus(text, cls) {
@@ -189,6 +189,7 @@ const PAGE = `<!DOCTYPE html>
         peerName = (m.name || "Máy kia") + (m.kind === "phone" ? " (điện thoại)" : m.kind === "pc" ? " (máy tính)" : "")
           + (m.w && m.h ? " · " + m.w + "×" + m.h : "");
         $("peerInfo").textContent = peerName;
+        peerKind = m.kind || "";
         peerAudio = !!m.audio;
         updateAudioBtn();
       } else if (m.t === "file-begin") {
@@ -201,14 +202,14 @@ const PAGE = `<!DOCTYPE html>
         onFileDone(m);
       } else if (m.t === "peer") {
         if (m.on) setStatus("Máy kia đã vào, đang chờ hình…", "wait");
-        else setStatus("Máy kia đã ngắt kết nối. Vẫn giữ phòng, chờ máy kia vào lại…", "wait");
+        else { peerKind = ""; setStatus("Máy kia đã ngắt kết nối. Vẫn giữ phòng, chờ máy kia vào lại…", "wait"); }
       } else if (m.t === "err") {
         manualClose = true;
         setStatus(m.m || "Không kết nối được. Kiểm tra lại mã và mật khẩu.", "err");
       }
     };
     ws.onclose = function () {
-      connected = false;
+      connected = false; peerKind = "";
       clearInterval(pingTimer); clearInterval(fpsTimer);
       $("btnConnect").disabled = false; $("btnDisconnect").disabled = true;
       if (!manualClose) {
@@ -248,19 +249,19 @@ const PAGE = `<!DOCTYPE html>
     wrap.focus();
     wrap.setPointerCapture(e.pointerId);
     if (e.pointerType === "mouse" && e.button === 1) {
-      send({ t: "move", x: p.x, y: p.y });
+      if (peerKind === "pc") send({ t: "move", x: p.x, y: p.y });
       send({ t: "btn", b: "middle" });
       e.preventDefault(); return;
     }
     if (e.pointerType === "mouse" && e.button === 2) { e.preventDefault(); return; }
     drag = { id: e.pointerId, x0: p.x, y0: p.y, x: p.x, y: p.y, t0: Date.now(),
              sentDown: false, moved: false, lastMove: 0, mouse: e.pointerType === "mouse" };
-    if (drag.mouse) { send({ t: "down", x: p.x, y: p.y }); drag.sentDown = true; }
+    if (drag.mouse && peerKind === "pc") { send({ t: "down", x: p.x, y: p.y }); drag.sentDown = true; }
     e.preventDefault();
   });
   var lastHover = 0;
   wrap.addEventListener("pointermove", function (e) {
-    if (!drag && e.pointerType === "mouse" && connected && img.style.display !== "none") {
+    if (!drag && e.pointerType === "mouse" && connected && peerKind === "pc" && img.style.display !== "none") {
       if (Date.now() - lastHover > 50) {
         lastHover = Date.now();
         var hp = posOf(e); if (hp) send({ t: "move", x: hp.x, y: hp.y });
@@ -309,7 +310,7 @@ const PAGE = `<!DOCTYPE html>
     e.preventDefault();
     if (!connected) return;
     var p = posOf(e);
-    if (p) send({ t: "move", x: p.x, y: p.y });
+    if (p && peerKind === "pc") send({ t: "move", x: p.x, y: p.y });
     send({ t: "btn", b: "right" });
   });
   var lastWheel = 0;
@@ -317,7 +318,7 @@ const PAGE = `<!DOCTYPE html>
     e.preventDefault();
     if (!connected || Date.now() - lastWheel < 90) return;
     lastWheel = Date.now();
-    var wp = posOf(e); if (wp) send({ t: "move", x: wp.x, y: wp.y });
+    var wp = posOf(e); if (wp && peerKind === "pc") send({ t: "move", x: wp.x, y: wp.y });
     send({ t: "btn", b: e.deltaY < 0 ? "scrollup" : "scrolldown" });
   }, { passive: false });
 
