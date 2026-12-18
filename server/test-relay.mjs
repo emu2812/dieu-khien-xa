@@ -28,7 +28,13 @@ globalThis.WebSocketPair = class {
 
 function makeRoom() {
   const sockets = [];
+  const store = new Map();
   const state = {
+    storage: {
+      async get(k) { return store.get(k); },
+      async put(k, v) { store.set(k, v); },
+      async delete(k) { store.delete(k); },
+    },
     acceptWebSocket(ws, tags) { ws.tags = tags || []; sockets.push(ws); },
     getWebSockets(tag) {
       return sockets.filter((s) => !s.closed && (!tag || s.tags.includes(tag)));

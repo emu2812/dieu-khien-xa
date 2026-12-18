@@ -376,11 +376,21 @@ export class RelayRoom {
         return new Response(null, { status: 101, webSocket: client });
       }
       const hostPass = this.attachment(hosts[0]).pass;
+      const failState = (await this.state.storage.get("fails")) || { n: 0, lockUntil: 0 };
+      if (Date.now() < failState.lockUntil) {
+        this.state.acceptWebSocket(server);
+        jsonErr(server, "Nhập sai mật khẩu quá nhiều lần, mã này tạm khóa 5 phút. Hãy đổi mã mới trên máy được điều khiển.");
+        return new Response(null, { status: 101, webSocket: client });
+      }
       if (pass !== hostPass) {
+        failState.n += 1;
+        if (failState.n >= 8) { failState.lockUntil = Date.now() + 5 * 60 * 1000; failState.n = 0; }
+        await this.state.storage.put("fails", failState);
         this.state.acceptWebSocket(server);
         jsonErr(server, "Sai mật khẩu.");
         return new Response(null, { status: 101, webSocket: client });
       }
+      await this.state.storage.delete("fails");
     } else {
       // host: nếu đang có host/viewer giữ pass khác thì mã đang bận.
       const existing = hosts[0] || viewers[0];
