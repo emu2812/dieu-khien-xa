@@ -45,6 +45,9 @@ type controlMsg struct {
 	Name string `json:"name"`
 	Size int64  `json:"size"`
 	OK   bool   `json:"ok"`
+	Q    string `json:"q"`
+	A    string `json:"a"`
+	Ts   int64  `json:"ts"`
 }
 
 // sendQueue chứa đường dẫn file chờ gửi sang viewer (kéo thả lên exe
@@ -136,7 +139,10 @@ func main() {
 		fmt.Println("Cấu hình mã cố định lỗi:", err)
 		fmt.Println("Tạm dùng mã ngẫu nhiên. Gõ lệnh macodinh để đặt lại mã cố định.")
 	} else if cfg != nil {
-		code, pass, fixed, fixedPath = cfg.code, cfg.pass, true, cfg.path
+		askAccept.Store(cfg.ask)
+		if cfg.code != "" {
+			code, pass, fixed, fixedPath = cfg.code, cfg.pass, true, cfg.path
+		}
 	}
 	credMu.Lock()
 	curCode, curPass, curFixed = code, pass, fixed
@@ -159,6 +165,10 @@ func main() {
 	}
 	fmt.Printf("  Mã kết nối: %s\n", code)
 	fmt.Printf("  Mật khẩu:   %s\n", pass)
+	fmt.Printf("  Link kết nối nhanh: %s\n", connectLink(code, pass))
+	if askAccept.Load() {
+		fmt.Println("  Hỏi chấp nhận: ĐANG BẬT (gõ hoi để tắt).")
+	}
 	fmt.Println("  Nhập mã và mật khẩu này trên điện thoại")
 	fmt.Println("  hoặc máy tính kia để điều khiển máy này.")
 	fmt.Println("  Gửi file sang máy kia: kéo file thả lên file")
@@ -253,6 +263,11 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 
 	receiver := newFileReceiver()
 	defer receiver.cleanupAll()
+	defer func() {
+		viewOnly.Store(false)
+		setLockInput(false)
+		setBlank(false)
+	}()
 	var doneChans sync.Map // id file đang gửi -> chan bool chờ file-done
 
 	// Điều khiển luồng âm thanh loopback theo yêu cầu của viewer.
@@ -322,6 +337,7 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 				fmt.Printf("Không gửi được file %s: %v\n", path, err)
 				continue
 			}
+			logSession("Bắt đầu gửi file: %s", path)
 			if err := sendFileToViewer(ws, path, &doneChans); err != nil {
 				fmt.Println("Gửi file lỗi:", err)
 				select {
@@ -330,8 +346,11 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 				}
 				return // phiên coi như đã rớt, để phiên mới gửi lại
 			}
+			logSession("Đã gửi file: %s", path)
 		}
 	}()
+
+	go watchClipboard(ws, &peerOn, sessDone)
 
 	// Luồng nhận lệnh điều khiển.
 	go func() {
@@ -343,7 +362,7 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 			}
 			if msg.opcode == opBinary {
 				// Binary v2: byte đầu phân loại. Host chỉ nhận chunk file 0x02.
-				if len(msg.payload) > 0 && msg.payload[0] == 0x02 {
+				if peerOn.Load() && len(msg.payload) > 0 && msg.payload[0] == 0x02 {
 					receiver.chunk(msg.payload)
 				}
 				continue
@@ -358,43 +377,115 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 			switch cm.T {
 			case "peer":
 				if cm.On {
-					peerOn.Store(true)
-					fmt.Println("Có người đã kết nối vào máy này.")
-					w, h := screenSize()
-					info, _ := json.Marshal(map[string]any{
-						"t": "info", "w": w, "h": h, "name": name, "kind": "pc",
-						"audio": audioAvailable,
-					})
-					_ = ws.writeText(string(info))
+					logSession("Máy điều khiển đã kết nối vào (mã %s)", code)
+					acceptPeer := func() {
+						peerOn.Store(true)
+						fmt.Println("Có người đã kết nối vào máy này.")
+						w, h := screenSize()
+						info, _ := json.Marshal(map[string]any{
+							"t": "info", "w": w, "h": h, "name": name, "kind": "pc",
+							"audio": audioAvailable,
+						})
+						_ = ws.writeText(string(info))
+					}
+					if askAccept.Load() {
+						_ = ws.writeText(`{"t":"wait-accept"}`)
+						fmt.Println("Có máy muốn điều khiển máy này. Gõ dongy để cho phép, tuchoi để từ chối.")
+						cancel := make(chan struct{})
+						go func() {
+							if waitAccept(cancel) {
+								_ = ws.writeText(`{"t":"accepted"}`)
+								logSession("Đã đồng ý cho máy điều khiển vào")
+								acceptPeer()
+							} else {
+								_ = ws.writeText(`{"t":"rejected"}`)
+								logSession("Đã từ chối máy điều khiển")
+								fmt.Println("Đã từ chối kết nối điều khiển.")
+							}
+						}()
+					} else {
+						acceptPeer()
+					}
 				} else {
 					peerOn.Store(false)
 					stopAudio()
+					viewOnly.Store(false)
+					setLockInput(false)
+					setBlank(false)
+					resolveAccept(false)
+					logSession("Máy điều khiển đã ngắt kết nối")
 					fmt.Println("Người điều khiển đã ngắt kết nối. Đang chờ kết nối...")
 				}
 			case "err":
 				fmt.Println("Máy chủ báo lỗi:", cm.M)
 			case "pong":
 				// nhịp giữ kết nối, bỏ qua
+			case "ping2":
+				pong, _ := json.Marshal(map[string]any{"t": "pong2", "ts": cm.Ts})
+				_ = ws.writeText(string(pong))
+			case "clip":
+				if peerOn.Load() && len(cm.S) <= 100*1024 {
+					if setClipboardText(cm.S) {
+						fmt.Println("Đã nhận clipboard văn bản từ máy điều khiển.")
+					}
+				}
+			case "quality":
+				setQuality(cm.Q)
+			case "viewonly":
+				viewOnly.Store(cm.On)
+				fmt.Printf("Chế độ chỉ xem: %v\n", cm.On)
+			case "lockinput":
+				setLockInput(cm.On)
+			case "blank":
+				setBlank(cm.On)
+			case "sys":
+				if peerOn.Load() {
+					doSysCommand(cm.A)
+				}
+			case "chat":
+				fmt.Printf("[Tin nhắn từ máy điều khiển] %s\n", cm.S)
+				logSession("Chat từ máy điều khiển: %s", cm.S)
 			case "tap":
-				doTap(cm.X, cm.Y)
+				if peerOn.Load() && !viewOnly.Load() {
+					doTap(cm.X, cm.Y)
+				}
 			case "down":
-				doDown(cm.X, cm.Y)
+				if peerOn.Load() && !viewOnly.Load() {
+					doDown(cm.X, cm.Y)
+				}
 			case "move":
-				doMove(cm.X, cm.Y)
+				if peerOn.Load() && !viewOnly.Load() {
+					doMove(cm.X, cm.Y)
+				}
 			case "up":
-				doUp(cm.X, cm.Y)
+				if peerOn.Load() && !viewOnly.Load() {
+					doUp(cm.X, cm.Y)
+				}
 			case "swipe":
-				go doSwipe(cm.X1, cm.Y1, cm.X2, cm.Y2, cm.Ms)
+				if peerOn.Load() && !viewOnly.Load() {
+					go doSwipe(cm.X1, cm.Y1, cm.X2, cm.Y2, cm.Ms)
+				}
 			case "btn":
-				doButton(cm.B)
+				if peerOn.Load() && !viewOnly.Load() {
+					doButton(cm.B)
+				}
 			case "key":
-				doKey(cm.K)
+				if peerOn.Load() && !viewOnly.Load() {
+					doKey(cm.K)
+				}
 			case "text":
-				doText(cm.S)
+				if peerOn.Load() && !viewOnly.Load() {
+					doText(cm.S)
+				}
 			case "file-begin":
+				if !peerOn.Load() {
+					continue
+				}
+				logSession("Bắt đầu nhận file: %s (%d byte)", cm.Name, cm.Size)
 				receiver.begin(cm.ID, cm.Name, cm.Size)
 			case "file-end":
-				_, ok := receiver.end(cm.ID)
+				savedPath, ok := receiver.end(cm.ID)
+				logSession("Nhận file xong: %s ok=%v", savedPath, ok)
 				doneMsg, _ := json.Marshal(map[string]any{
 					"t": "file-done", "id": cm.ID, "ok": ok,
 				})
@@ -409,7 +500,7 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 					}
 				}
 			case "audio":
-				if cm.On {
+				if cm.On && peerOn.Load() {
 					startAudio()
 				} else {
 					stopAudio()
@@ -434,15 +525,14 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 	// hoặc tối thiểu 1 khung/giây để phía kia biết máy còn sống.
 	var lastHash uint64
 	var lastSent time.Time
-	ticker := time.NewTicker(frameGap)
-	defer ticker.Stop()
 	for {
+		_, _, gap := qualityParams()
 		select {
 		case <-restart:
 			return nil // đổi mã: vòng ngoài nối lại ngay bằng mã mới
 		case err := <-done:
 			return err
-		case <-ticker.C:
+		case <-time.After(gap):
 			if !peerOn.Load() {
 				continue
 			}
@@ -455,9 +545,10 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 			if h == lastHash && now.Sub(lastSent) < time.Second {
 				continue
 			}
-			small := scaleDown(img, maxWidth)
+			qMax, qJPG, _ := qualityParams()
+			small := scaleDown(img, qMax)
 			var buf bytes.Buffer
-			if err := jpeg.Encode(&buf, small, &jpeg.Options{Quality: jpegQuality}); err != nil {
+			if err := jpeg.Encode(&buf, small, &jpeg.Options{Quality: qJPG}); err != nil {
 				continue
 			}
 			payload := make([]byte, 1+buf.Len())
@@ -504,9 +595,14 @@ func printHelp() {
 	fmt.Println("  tudong                            bật/tắt tự chạy nền khi đăng nhập Windows")
 	fmt.Println("  nen                               ẩn cửa sổ, chạy nền (dừng bằng tham số -dung)")
 	fmt.Println("  capnhat                           kiểm tra và cập nhật lên bản mới nhất")
+	fmt.Println("  chat <nội dung>                   gửi tin nhắn sang máy đang điều khiển")
+	fmt.Println("  hoi                               bật/tắt hỏi chấp nhận trước khi cho điều khiển")
+	fmt.Println("  dongy / tuchoi                    trả lời khi có máy xin điều khiển (chế độ hoi)")
 	fmt.Println("  help                              xem danh sách lệnh này")
 	fmt.Printf("Phiên bản đang chạy: %s\n", appVersion)
 	fmt.Printf("Mã hiện tại (%s): %s  Mật khẩu: %s\n", kind, code, pass)
+	fmt.Printf("Link kết nối nhanh: %s\n", connectLink(code, pass))
+	fmt.Printf("Hỏi chấp nhận: %v\n", askAccept.Load())
 	if enabled, err := autostartEnabled(); err == nil {
 		if enabled {
 			fmt.Println("Tự chạy khi đăng nhập Windows: ĐANG BẬT")
@@ -604,6 +700,41 @@ func consoleCommands() {
 			hideConsole()
 			runningHidden.Store(true)
 			return
+		case strings.HasPrefix(lower, "chat "):
+			text := strings.TrimSpace(line[strings.Index(line, " ")+1:])
+			credMu.Lock()
+			ws := activeWS
+			credMu.Unlock()
+			if ws == nil {
+				fmt.Println("Chưa kết nối máy chủ, chưa gửi được tin nhắn.")
+				continue
+			}
+			msg, _ := json.Marshal(map[string]any{"t": "chat", "s": text})
+			if err := ws.writeText(string(msg)); err != nil {
+				fmt.Println("Gửi tin nhắn lỗi:", err)
+			} else {
+				fmt.Println("Đã gửi tin nhắn sang máy điều khiển.")
+				logSession("Chat gửi đi: %s", text)
+			}
+		case fields[0] == "hoi":
+			on := !askAccept.Load()
+			if err := saveAskConfig(on); err != nil {
+				fmt.Println("Lưu cài đặt hỏi chấp nhận lỗi:", err)
+				continue
+			}
+			if on {
+				fmt.Println("Hỏi chấp nhận: ĐÃ BẬT. Máy khác vào sẽ phải chờ bạn gõ dongy (chạy nền 30 giây không trả lời thì tự từ chối).")
+			} else {
+				fmt.Println("Hỏi chấp nhận: ĐÃ TẮT. Ai có mã và mật khẩu là vào điều khiển ngay.")
+			}
+		case fields[0] == "dongy":
+			if !resolveAccept(true) {
+				fmt.Println("Không có máy nào đang chờ chấp nhận.")
+			}
+		case fields[0] == "tuchoi":
+			if !resolveAccept(false) {
+				fmt.Println("Không có máy nào đang chờ chấp nhận.")
+			}
 		case fields[0] == "capnhat":
 			runUpdate()
 		case fields[0] == "help" || fields[0] == "?":

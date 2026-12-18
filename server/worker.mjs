@@ -109,6 +109,50 @@ const PAGE = `<!DOCTYPE html>
   </div>
 
   <div class="card">
+    <h2>Danh bạ thiết bị</h2>
+    <div class="btns" id="deviceList"></div>
+    <div class="row" style="margin-top:10px">
+      <div style="flex:1 1 180px"><label for="devName">Tên máy để lưu</label>
+        <input id="devName" type="text" placeholder="Ví dụ: Máy ở nhà" autocomplete="off"></div>
+      <button id="btnSaveDev">Lưu máy hiện tại</button>
+    </div>
+    <div class="hint" style="margin-top:8px">Danh bạ chỉ lưu trên trình duyệt này. Bấm tên máy là điền mã và kết nối ngay.</div>
+  </div>
+
+  <div class="card">
+    <h2>Điều khiển nâng cao</h2>
+    <div class="btns">
+      <button id="btnFullscreen">⛶ Toàn màn hình</button>
+      <button id="btnShot">📷 Chụp màn hình máy kia</button>
+      <button id="btnRecord">⏺ Quay phiên</button>
+      <span id="latency" class="hint"></span>
+    </div>
+    <div class="btns" style="margin-top:10px">
+      <span class="hint">Chất lượng hình:</span>
+      <button data-quality="smooth">Mượt</button>
+      <button data-quality="auto">Tự động</button>
+      <button data-quality="sharp">Rõ nét</button>
+    </div>
+    <div class="btns" style="margin-top:10px">
+      <button id="btnViewOnly">👁 Chỉ xem: Tắt</button>
+      <button id="btnLockInput">🔒 Khóa chuột/phím máy kia: Tắt</button>
+      <button id="btnBlank">⬛ Màn hình đen riêng tư: Tắt</button>
+    </div>
+    <div class="btns" style="margin-top:10px">
+      <button id="btnClip">📋 Gửi clipboard sang máy kia</button>
+      <button id="btnSysLock">Khóa máy kia</button>
+      <button id="btnSysRestart">Khởi động lại máy kia</button>
+      <button id="btnSysShutdown" class="danger">Tắt máy kia</button>
+    </div>
+    <div id="chatLog" class="hint" style="margin-top:12px;white-space:pre-wrap"></div>
+    <div class="row" style="margin-top:8px">
+      <div style="flex:1 1 220px"><label for="chatTxt">Nhắn tin trong phiên</label>
+        <input id="chatTxt" type="text" placeholder="Nhập tin nhắn rồi bấm Gửi" autocomplete="off"></div>
+      <button id="btnChat" class="primary">Gửi tin</button>
+    </div>
+  </div>
+
+  <div class="card">
     <h2>Tải app cho máy cần điều khiển</h2>
     <div class="dl">
       <a href="/tai-android">Tải app Android (APK)</a>
@@ -203,6 +247,8 @@ const PAGE = `<!DOCTYPE html>
       } else if (m.t === "peer") {
         if (m.on) setStatus("Máy kia đã vào, đang chờ hình…", "wait");
         else { peerKind = ""; setStatus("Máy kia đã ngắt kết nối. Vẫn giữ phòng, chờ máy kia vào lại…", "wait"); }
+      } else if (window.__dkxOnText && ["clip","pong2","chat","wait-accept","accepted","rejected"].indexOf(m.t) >= 0) {
+        window.__dkxOnText(m);
       } else if (m.t === "err") {
         manualClose = true;
         setStatus(m.m || "Không kết nối được. Kiểm tra lại mã và mật khẩu.", "err");
@@ -578,6 +624,147 @@ const PAGE = `<!DOCTYPE html>
     src.start(audioNext);
     audioNext += audioBuf.duration;
   }
+
+  // ---- Đợt 1: danh bạ, clipboard, chất lượng, độ trễ, chat, hệ thống ----
+  function loadDevices() {
+    try { return JSON.parse(localStorage.getItem("dkx_devices") || "[]"); } catch (e) { return []; }
+  }
+  function renderDevices() {
+    var box = $("deviceList"); box.innerHTML = "";
+    loadDevices().forEach(function (d, i) {
+      var b = document.createElement("button");
+      b.textContent = d.name + " (" + d.code + ")";
+      b.addEventListener("click", function () {
+        $("code").value = d.code; $("pass").value = d.pass; connect();
+      });
+      var x = document.createElement("button");
+      x.textContent = "✕"; x.title = "Xóa khỏi danh bạ";
+      x.addEventListener("click", function () {
+        var list = loadDevices(); list.splice(i, 1);
+        localStorage.setItem("dkx_devices", JSON.stringify(list)); renderDevices();
+      });
+      box.appendChild(b); box.appendChild(x);
+    });
+    if (!box.children.length) box.innerHTML = '<span class="hint">Chưa lưu máy nào.</span>';
+  }
+  renderDevices();
+  $("btnSaveDev").addEventListener("click", function () {
+    var name = $("devName").value.trim() || "Máy " + $("code").value;
+    var code = $("code").value.replace(/\D/g, ""), pass = $("pass").value.replace(/\D/g, "");
+    if (code.length !== 6 || pass.length < 4) { setStatus("Nhập mã và mật khẩu trước khi lưu.", "err"); return; }
+    var list = loadDevices().filter(function (d) { return d.code !== code; });
+    list.push({ name: name, code: code, pass: pass });
+    localStorage.setItem("dkx_devices", JSON.stringify(list));
+    $("devName").value = ""; renderDevices();
+    setStatus("Đã lưu " + name + " vào danh bạ.", "ok");
+  });
+  // Link QR: #code=XXXXXX&pass=YYYY mở là điền sẵn và kết nối.
+  (function () {
+    var m = /code=(\d{6}).*pass=(\d{4,8})/.exec(location.hash || "");
+    if (m) { $("code").value = m[1]; $("pass").value = m[2]; connect(); }
+  })();
+  var lastClip = "";
+  $("btnClip").addEventListener("click", function () {
+    if (!navigator.clipboard || !navigator.clipboard.readText) {
+      setStatus("Trình duyệt không cho đọc clipboard, hãy dán vào ô Gửi chữ.", "err"); return;
+    }
+    navigator.clipboard.readText().then(function (t) {
+      if (!t) { setStatus("Clipboard đang trống.", "err"); return; }
+      lastClip = t.slice(0, 100000);
+      if (send({ t: "clip", s: lastClip })) setStatus("Đã gửi clipboard sang máy kia.", "ok");
+    }).catch(function () { setStatus("Trình duyệt chặn đọc clipboard.", "err"); });
+  });
+  document.querySelectorAll("[data-quality]").forEach(function (b) {
+    b.addEventListener("click", function () {
+      if (send({ t: "quality", q: b.getAttribute("data-quality") }))
+        setStatus("Đã yêu cầu chất lượng: " + b.textContent + ".", "ok");
+      else setStatus("Chưa kết nối.", "err");
+    });
+  });
+  setInterval(function () { if (connected) send({ t: "ping2", ts: Date.now() }); }, 3000);
+  $("btnFullscreen").addEventListener("click", function () {
+    var el = $("screenWrap");
+    if (document.fullscreenElement) document.exitFullscreen();
+    else if (el.requestFullscreen) el.requestFullscreen();
+  });
+  $("btnShot").addEventListener("click", function () {
+    if (img.style.display === "none") { setStatus("Chưa có hình máy kia.", "err"); return; }
+    var a = document.createElement("a");
+    a.href = img.src; a.download = "man-hinh-may-kia.jpg"; a.click();
+  });
+  var recorder = null, recChunks = [], recCanvas = null, recTimer = null;
+  $("btnRecord").addEventListener("click", function () {
+    if (recorder) { recorder.stop(); return; }
+    if (img.style.display === "none" || !window.MediaRecorder) {
+      setStatus("Chưa có hình hoặc trình duyệt không hỗ trợ quay.", "err"); return;
+    }
+    recCanvas = document.createElement("canvas");
+    recCanvas.width = img.naturalWidth || 1280; recCanvas.height = img.naturalHeight || 720;
+    var ctx = recCanvas.getContext("2d");
+    recTimer = setInterval(function () {
+      try { ctx.drawImage(img, 0, 0, recCanvas.width, recCanvas.height); } catch (e) {}
+    }, 100);
+    recChunks = [];
+    recorder = new MediaRecorder(recCanvas.captureStream(10));
+    recorder.ondataavailable = function (e) { if (e.data.size) recChunks.push(e.data); };
+    recorder.onstop = function () {
+      clearInterval(recTimer);
+      var url = URL.createObjectURL(new Blob(recChunks, { type: "video/webm" }));
+      var a = document.createElement("a"); a.href = url; a.download = "phien-dieu-khien.webm"; a.click();
+      recorder = null; $("btnRecord").textContent = "⏺ Quay phiên";
+    };
+    recorder.start();
+    $("btnRecord").textContent = "⏹ Dừng quay và tải video";
+  });
+  function toggleBtn(id, label, type) {
+    var on = false;
+    $(id).addEventListener("click", function () {
+      on = !on;
+      if (!send({ t: type, on: on })) { on = !on; setStatus("Chưa kết nối.", "err"); return; }
+      $(id).textContent = label + (on ? ": Bật" : ": Tắt");
+    });
+  }
+  toggleBtn("btnViewOnly", "👁 Chỉ xem", "viewonly");
+  toggleBtn("btnLockInput", "🔒 Khóa chuột/phím máy kia", "lockinput");
+  toggleBtn("btnBlank", "⬛ Màn hình đen riêng tư", "blank");
+  function sysCmd(a, confirmText) {
+    if (confirmText && !confirm(confirmText)) return;
+    if (!send({ t: "sys", a: a })) setStatus("Chưa kết nối.", "err");
+  }
+  $("btnSysLock").addEventListener("click", function () { sysCmd("lock"); });
+  $("btnSysRestart").addEventListener("click", function () { sysCmd("restart", "Khởi động lại máy kia ngay?"); });
+  $("btnSysShutdown").addEventListener("click", function () { sysCmd("shutdown", "Tắt máy kia ngay?"); });
+  function chatLine(who, text) {
+    var el = $("chatLog");
+    el.textContent += (el.textContent ? "\n" : "") + who + ": " + text;
+  }
+  function sendChat() {
+    var s = $("chatTxt").value.trim(); if (!s) return;
+    if (send({ t: "chat", s: s })) { chatLine("Bạn", s); $("chatTxt").value = ""; }
+    else setStatus("Chưa kết nối.", "err");
+  }
+  $("btnChat").addEventListener("click", sendChat);
+  $("chatTxt").addEventListener("keydown", function (e) { if (e.key === "Enter") sendChat(); });
+  window.__dkxOnText = function (m) {
+    if (m.t === "clip" && m.s && m.s !== lastClip) {
+      lastClip = m.s;
+      if (navigator.clipboard && navigator.clipboard.writeText)
+        navigator.clipboard.writeText(m.s).then(function () {
+          setStatus("Đã nhận clipboard từ máy kia, dán được ngay.", "ok");
+        }).catch(function () {});
+    } else if (m.t === "pong2" && m.ts) {
+      $("latency").textContent = "Độ trễ: " + Math.max(0, Date.now() - m.ts) + " ms";
+    } else if (m.t === "chat" && m.s) {
+      chatLine("Máy kia", m.s);
+    } else if (m.t === "wait-accept") {
+      setStatus("Đang chờ người ở máy kia chấp nhận kết nối…", "wait");
+    } else if (m.t === "accepted") {
+      setStatus("Máy kia đã chấp nhận. Đang chờ hình…", "wait");
+    } else if (m.t === "rejected") {
+      manualClose = true;
+      setStatus("Máy kia đã từ chối kết nối.", "err");
+    }
+  };
   fetch("/api/version").then(function(r){return r.json();}).then(function(v){
     $("versionInfo").textContent = "Phiên bản mới nhất (đồng bộ tự động): Android " + v.android.versionName + " · Windows " + v.windows.version + ". Trong mỗi app đều có nút/lệnh cập nhật lên bản này.";
   }).catch(function(){ $("versionInfo").textContent = ""; });

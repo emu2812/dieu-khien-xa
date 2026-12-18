@@ -17,6 +17,7 @@ const configFileName = "dieu-khien-xa.ini"
 type fixedConfig struct {
 	code string
 	pass string
+	ask  bool   // hỏi chấp nhận trước khi cho điều khiển (v6)
 	path string // nơi file cấu hình đang nằm
 }
 
@@ -87,7 +88,13 @@ func loadFixedConfig() (*fixedConfig, error) {
 				cfg.code = strings.TrimSpace(value)
 			case "pass":
 				cfg.pass = strings.TrimSpace(value)
+			case "hoi":
+				v := strings.TrimSpace(value)
+				cfg.ask = v == "1" || strings.EqualFold(v, "true")
 			}
+		}
+		if cfg.code == "" && cfg.pass == "" {
+			return cfg, nil // chỉ có cài đặt phụ (hoi), chưa đặt mã cố định
 		}
 		if !validFixedCode(cfg.code) || !validFixedPass(cfg.pass) {
 			return nil, fmt.Errorf("file cấu hình %s không hợp lệ (mã phải 6 số, mật khẩu 4-8 số)", path)
@@ -106,9 +113,14 @@ func saveFixedConfig(code, pass string) (string, error) {
 	if !validFixedPass(pass) {
 		return "", fmt.Errorf("mật khẩu cố định phải gồm 4-8 chữ số")
 	}
+	hoi := "0"
+	if askAccept.Load() {
+		hoi = "1"
+	}
 	content := "; Dieu Khien Xa - ma co dinh\r\n" +
 		"code=" + code + "\r\n" +
-		"pass=" + pass + "\r\n"
+		"pass=" + pass + "\r\n" +
+		"hoi=" + hoi + "\r\n"
 	var lastErr error
 	for _, path := range configCandidates() {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -153,4 +165,44 @@ func deleteFixedConfig() (bool, error) {
 		}
 	}
 	return removed, lastErr
+}
+
+// saveAskConfig lưu cài đặt hỏi chấp nhận, giữ nguyên mã cố định nếu có.
+func saveAskConfig(on bool) error {
+	code, pass, fixed, _ := snapshotCreds()
+	askAccept.Store(on)
+	if fixed {
+		_, err := saveFixedConfig(code, pass)
+		return err
+	}
+	hoi := "0"
+	if on {
+		hoi = "1"
+	}
+	content := "; Dieu Khien Xa\r\nhoi=" + hoi + "\r\n"
+	var lastErr error
+	for _, path := range configCandidates() {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			lastErr = err
+			continue
+		}
+		tmp := path + ".tmp"
+		if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
+			lastErr = err
+			continue
+		}
+		if err := os.Rename(tmp, path); err != nil {
+			_ = os.Remove(path)
+			if err := os.Rename(tmp, path); err != nil {
+				lastErr = err
+				_ = os.Remove(tmp)
+				continue
+			}
+		}
+		return nil
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("không xác định được nơi lưu cấu hình")
+	}
+	return lastErr
 }

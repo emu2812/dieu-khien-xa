@@ -50,3 +50,32 @@ thì ký bằng khóa cố định để cài đè bản cũ; không có secret 
   không tự tải.
 - Lần đầu cập nhật, Android có thể yêu cầu cho phép "Cài đặt ứng dụng
   không rõ nguồn gốc" cho app này; app tự mở đúng màn hình cài đặt đó.
+
+## Đợt 1 tính năng (v6, app 6.0)
+- **Clipboard hai chiều**: copy văn bản ở máy này, máy kia dán được ngay
+  (tối đa 100KB, chống vòng lặp). Lưu ý Android 10+ chặn đọc clipboard
+  khi app ở nền: phía cho điều khiển chỉ gửi clipboard khi app đang hiện
+  trên màn hình; nhận clipboard vẫn hoạt động ở nền.
+- **Chất lượng hình**: phía điều khiển bấm nút Chất lượng (Mượt/Tự động/
+  Rõ nét), máy được điều khiển áp dụng ngay. Hiện độ trễ thật (ping2/pong2
+  mỗi 3 giây) ở phía điều khiển.
+- **Chỉ xem / Khóa nhập / Màn hình đen**: nút ở phía điều khiển. Chỉ xem
+  khóa mọi lệnh chạm/gõ. Khóa nhập tại điện thoại: Android không cho app
+  thường khóa cảm ứng/phím, app báo rõ qua chat hệ thống. Màn hình đen:
+  phủ đen toàn màn hình qua lớp phủ trợ năng và tạm dừng gửi hình (Android
+  chụp cả lớp phủ nên không vừa đen tại máy vừa xem trực tiếp được).
+- **Lệnh hệ thống**: Khóa máy kia (Android 9+ qua trợ năng); khởi động
+  lại/tắt máy Android không cho app làm, app báo rõ. Có hộp xác nhận trước.
+- **Chat trong phiên**: phía điều khiển có ô nhắn + danh sách tin; phía
+  điện thoại hiện thông báo/toast và trả lời nhanh ở màn hình chính khi
+  đang chia sẻ.
+- **Hỏi chấp nhận**: công tắc ở mục A (mặc định tắt, mã cố định vào
+  thẳng). Bật thì máy kia vào phải chờ; chấp nhận/từ chối ngay trên
+  thông báo thường trực hoặc màn hình chính. Trong lúc chờ, chưa gửi
+  hình/điều khiển/file/tiếng/clipboard.
+- **Danh bạ thiết bị**: lưu tên + mã + mật khẩu cục bộ ở mục B, bấm tên
+  máy là kết nối ngay, xóa được; không gửi lên máy chủ.
+- **QR kết nối**: màn hình chính hiện mã QR (bộ mã hóa QR tự viết trong
+  `QrCode.java`, byte mode, sửa lỗi M, phiên bản 1-6, không thư viện
+  ngoài) chứa link web kèm mã + mật khẩu, kèm link dạng chữ và nút
+  sao chép.

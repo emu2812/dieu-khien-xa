@@ -27,8 +27,11 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
 import android.net.Uri;
+import android.content.SharedPreferences;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.util.DisplayMetrics;
+import android.widget.Toast;
 import android.view.WindowManager;
 
 import java.io.ByteArrayOutputStream;
@@ -54,7 +57,31 @@ public class HostService extends Service {
     public static volatile boolean peerOn;
     public static volatile String status = "";
     public static volatile String fileStatus = "";
+    // Đợt 1 (v6): hỏi chấp nhận + chat, MainActivity đọc/hiển thị.
+    public static volatile boolean pendingAccept;
+    public static volatile String chatLog = "";
     private static volatile HostService instance;
+
+    /** MainActivity: chấp nhận/từ chối viewer đang chờ. */
+    public static void answerAccept(boolean accept) {
+        HostService h = instance;
+        if (h != null) h.resolveAccept(accept);
+    }
+
+    /** MainActivity: gửi tin nhắn chat sang máy kia khi đang chia sẻ. */
+    public static void sendChat(String text) {
+        HostService h = instance;
+        if (h == null || text == null || text.trim().isEmpty()) return;
+        String s = text.trim();
+        appendChat("Tôi: " + s);
+        h.sendJson("{\"t\":\"chat\",\"s\":\"" + Json.esc(s) + "\"}");
+    }
+
+    static synchronized void appendChat(String line) {
+        String log = chatLog.isEmpty() ? line : chatLog + "\n" + line;
+        if (log.length() > 4000) log = log.substring(log.length() - 4000);
+        chatLog = log;
+    }
 
     /** Called from MainActivity (SAF picker) while hosting. */
     public static void sendFile(Uri uri) {
@@ -73,6 +100,15 @@ public class HostService extends Service {
     private PowerManager.WakeLock wakeLock;
 
     private FileTransfer fileTransfer;
+    private ClipboardSync clipboardSync;
+    // Đợt 1 (v6)
+    public static volatile boolean peerApproved;
+    private volatile boolean viewOnly;
+    private volatile boolean blankOn;
+    private volatile int qualityMaxW = 1280;
+    private volatile int qualityJpeg = 60;
+    private volatile long qualityGapMs = 83;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private AudioRecord audioRecord;
     private Thread audioThread;
     private volatile boolean audioOn;
@@ -89,6 +125,16 @@ public class HostService extends Service {
         if (intent != null && "stop".equals(intent.getAction())) {
             stopSelf();
             return START_NOT_STICKY;
+        }
+        if (intent != null && "accept".equals(intent.getAction())) {
+            if (!running) { stopSelf(); return START_NOT_STICKY; }
+            resolveAccept(true);
+            return START_STICKY;
+        }
+        if (intent != null && "reject".equals(intent.getAction())) {
+            if (!running) { stopSelf(); return START_NOT_STICKY; }
+            resolveAccept(false);
+            return START_STICKY;
         }
         if (running) return START_STICKY;
         stopping = false;
@@ -111,6 +157,16 @@ public class HostService extends Service {
         startForegroundWithNotification();
         running = true;
         peerOn = false;
+        peerApproved = false;
+        pendingAccept = false;
+        viewOnly = false;
+        blankOn = false;
+        chatLog = "";
+        clipboardSync = new ClipboardSync(this, new ClipboardSync.Sender() {
+            @Override public boolean connected() { return peerOn && peerApproved; }
+            @Override public void sendText(String json) { sendJson(json); }
+        });
+        clipboardSync.start();
         status = "Đang kết nối máy chủ…";
         acquireWakeLock();
         try {
@@ -140,20 +196,36 @@ public class HostService extends Service {
         Notification.Builder b = Build.VERSION.SDK_INT >= 26
                 ? new Notification.Builder(this, "host")
                 : new Notification.Builder(this);
-        String state = peerOn ? "Đang có người điều khiển"
+        String state = pendingAccept ? "Có máy đang xin kết nối — chờ bạn chấp nhận"
+                : peerOn ? "Đang có người điều khiển"
                 : "Đang chờ kết nối";
-        Notification n = b.setContentTitle("Điều Khiển Xa đang chia sẻ màn hình")
+        b.setContentTitle("Điều Khiển Xa đang chia sẻ màn hình")
                 .setContentText("Mã " + code + " — " + state
                         + ". Chạy nền kể cả khi đóng app/tắt màn hình; bấm Dừng để tắt")
                 .setSmallIcon(android.R.drawable.ic_menu_view)
                 .setContentIntent(pi)
-                .addAction(new Notification.Action.Builder(
-                        android.graphics.drawable.Icon.createWithResource(
-                                this, android.R.drawable.ic_menu_close_clear_cancel),
-                        "Dừng", stopPi).build())
-                .setOngoing(true)
-                .build();
-        return n;
+                .setOngoing(true);
+        if (pendingAccept) {
+            Intent acc = new Intent(this, HostService.class).setAction("accept");
+            PendingIntent accPi = PendingIntent.getService(this, 2, acc,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            Intent rej = new Intent(this, HostService.class).setAction("reject");
+            PendingIntent rejPi = PendingIntent.getService(this, 3, rej,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            b.addAction(new Notification.Action.Builder(
+                    android.graphics.drawable.Icon.createWithResource(
+                            this, android.R.drawable.ic_menu_add),
+                    "Chấp nhận", accPi).build());
+            b.addAction(new Notification.Action.Builder(
+                    android.graphics.drawable.Icon.createWithResource(
+                            this, android.R.drawable.ic_menu_close_clear_cancel),
+                    "Từ chối", rejPi).build());
+        }
+        b.addAction(new Notification.Action.Builder(
+                android.graphics.drawable.Icon.createWithResource(
+                        this, android.R.drawable.ic_menu_close_clear_cancel),
+                "Dừng", stopPi).build());
+        return b.build();
     }
 
     private void startForegroundWithNotification() {
@@ -229,8 +301,8 @@ public class HostService extends Service {
             image = imageReader.acquireLatestImage();
             if (image == null) return;
             long now = System.currentTimeMillis();
-            if (!peerOn || ws == null || !ws.isOpen()) return;
-            if (now - lastFrameAt < 83) return; // ~12 fps
+            if (!peerOn || !peerApproved || blankOn || ws == null || !ws.isOpen()) return;
+            if (now - lastFrameAt < qualityGapMs) return;
             lastFrameAt = now;
 
             Image.Plane plane = image.getPlanes()[0];
@@ -246,15 +318,15 @@ public class HostService extends Service {
                 bitmap.recycle();
                 bitmap = cropped;
             }
-            if (bitmap.getWidth() > 1280) {
-                int w = 1280;
+            if (bitmap.getWidth() > qualityMaxW) {
+                int w = qualityMaxW;
                 int h = Math.max(1, bitmap.getHeight() * w / bitmap.getWidth());
                 Bitmap scaled = Bitmap.createScaledBitmap(bitmap, w, h, true);
                 bitmap.recycle();
                 bitmap = scaled;
             }
             ByteArrayOutputStream out = new ByteArrayOutputStream();
-            bitmap.compress(Bitmap.CompressFormat.JPEG, 60, out);
+            bitmap.compress(Bitmap.CompressFormat.JPEG, qualityJpeg, out);
             bitmap.recycle();
             byte[] jpeg = out.toByteArray();
             byte[] msg = new byte[jpeg.length + 1];
@@ -279,12 +351,14 @@ public class HostService extends Service {
                     }
                     @Override public void onText(String text) { handleCommand(text); }
                     @Override public void onBinary(byte[] data) {
-                        if (data.length > 0 && data[0] == 0x02 && fileTransfer != null) {
+                        if (peerApproved && data.length > 0 && data[0] == 0x02 && fileTransfer != null) {
                             fileTransfer.handleChunk(data);
                         }
                     }
                     @Override public void onClosed(String reason) {
                         peerOn = false;
+                        peerApproved = false;
+                        pendingAccept = false;
                         stopAudio();
                         if (fileTransfer != null) fileTransfer.cancelAll();
                         if (!stopping) status = reason + " — đang kết nối lại…";
@@ -306,34 +380,174 @@ public class HostService extends Service {
         wsThread.start();
     }
 
+    private void sendJson(String json) {
+        WsClient c = ws;
+        if (c != null && c.isOpen()) c.sendText(json);
+    }
+
+    private void sendInfo() {
+        sendJson("{\"t\":\"info\",\"w\":" + screenW + ",\"h\":" + screenH
+                + ",\"name\":\"" + Json.esc(Build.MODEL)
+                + "\",\"kind\":\"phone\",\"audio\":" + audioCapable() + "}");
+    }
+
+    private boolean askAcceptEnabled() {
+        try {
+            SharedPreferences sp = getSharedPreferences("dieukhienxa", MODE_PRIVATE);
+            return sp.getBoolean("ask_accept", false);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private synchronized void resolveAccept(boolean accept) {
+        if (!pendingAccept) return;
+        pendingAccept = false;
+        if (accept) {
+            peerApproved = true;
+            status = "Máy khác đang điều khiển điện thoại này";
+            sendJson("{\"t\":\"accepted\"}");
+            sendInfo();
+        } else {
+            peerApproved = false;
+            status = "Đã từ chối máy xin kết nối — đang chờ kết nối (mã " + code + ")";
+            sendJson("{\"t\":\"rejected\"}");
+        }
+        refreshNotification();
+    }
+
+    private void systemChat(String text) {
+        sendJson("{\"t\":\"chat\",\"s\":\"[Hệ thống] " + Json.esc(text) + "\"}");
+    }
+
     private void handleCommand(String json) {
         String t = Json.str(json, "t");
         if (t == null) return;
         switch (t) {
             case "peer":
                 peerOn = Json.bool(json, "on");
-                status = peerOn ? "Máy khác đang điều khiển điện thoại này"
-                        : "Đang chờ máy khác kết nối (mã " + code + ")";
-                refreshNotification();
-                if (!peerOn) {
+                if (peerOn) {
+                    if (askAcceptEnabled()) {
+                        peerApproved = false;
+                        pendingAccept = true;
+                        status = "Có máy xin kết nối — bấm Chấp nhận hoặc Từ chối";
+                        sendJson("{\"t\":\"wait-accept\"}");
+                        mainHandler.post(() -> Toast.makeText(this,
+                                "Có máy xin điều khiển điện thoại này — "
+                                        + "mở app hoặc thông báo để Chấp nhận/Từ chối",
+                                Toast.LENGTH_LONG).show());
+                    } else {
+                        peerApproved = true;
+                        status = "Máy khác đang điều khiển điện thoại này";
+                        sendInfo();
+                    }
+                } else {
+                    peerApproved = false;
+                    pendingAccept = false;
+                    viewOnly = false;
+                    if (blankOn) {
+                        blankOn = false;
+                        ControlAccessibilityService svc = ControlAccessibilityService.get();
+                        if (svc != null) svc.hideBlankOverlay();
+                    }
+                    status = "Đang chờ máy khác kết nối (mã " + code + ")";
                     stopAudio();
                     if (fileTransfer != null) fileTransfer.cancelAll();
                 }
-                if (peerOn && ws != null) {
-                    ws.sendText("{\"t\":\"info\",\"w\":" + screenW + ",\"h\":" + screenH
-                            + ",\"name\":\"" + Json.esc(Build.MODEL)
-                            + "\",\"kind\":\"phone\",\"audio\":" + audioCapable() + "}");
-                }
+                refreshNotification();
                 break;
             case "audio":
+                if (!peerApproved) break;
                 if (Json.bool(json, "on")) startAudio();
                 else stopAudio();
                 break;
+            case "clip": {
+                if (!peerApproved) break;
+                String clip = Json.str(json, "s");
+                if (clip != null && clipboardSync != null) clipboardSync.receive(clip);
+                break;
+            }
+            case "quality": {
+                String q = Json.str(json, "q");
+                if ("smooth".equals(q)) {
+                    qualityMaxW = 960; qualityJpeg = 45; qualityGapMs = 67;
+                } else if ("sharp".equals(q)) {
+                    qualityMaxW = 1920; qualityJpeg = 75; qualityGapMs = 125;
+                } else {
+                    qualityMaxW = 1280; qualityJpeg = 60; qualityGapMs = 83;
+                }
+                break;
+            }
+            case "ping2": {
+                long ts = (long) Json.num(json, "ts", 0);
+                sendJson("{\"t\":\"pong2\",\"ts\":" + ts + "}");
+                break;
+            }
+            case "viewonly":
+                viewOnly = Json.bool(json, "on");
+                status = viewOnly
+                        ? "Máy kia đang chỉ xem (điều khiển đã khóa)"
+                        : "Máy khác đang điều khiển điện thoại này";
+                break;
+            case "lockinput":
+                // Android không cho app thường khóa cảm ứng/phím của máy.
+                if (Json.bool(json, "on")) {
+                    systemChat("Điện thoại Android không khóa được cảm ứng/phím "
+                            + "tại máy (hệ điều hành không cho phép). "
+                            + "Muốn chặn điều khiển từ xa, dùng chế độ Chỉ xem.");
+                }
+                break;
+            case "blank": {
+                blankOn = Json.bool(json, "on");
+                ControlAccessibilityService svc = ControlAccessibilityService.get();
+                if (blankOn) {
+                    if (svc != null) {
+                        svc.showBlankOverlay();
+                        systemChat("Màn hình điện thoại đã phủ đen. Hình gửi sang "
+                                + "tạm dừng (Android chụp cả lớp phủ đen nên không "
+                                + "vừa đen tại máy vừa xem trực tiếp được); "
+                                + "tắt Màn hình đen để xem tiếp.");
+                    } else {
+                        blankOn = false;
+                        systemChat("Chưa bật quyền trợ năng nên không phủ đen "
+                                + "màn hình điện thoại được.");
+                    }
+                } else if (svc != null) {
+                    svc.hideBlankOverlay();
+                }
+                break;
+            }
+            case "sys": {
+                String a = Json.str(json, "a");
+                if ("lock".equals(a)) {
+                    ControlAccessibilityService svc = ControlAccessibilityService.get();
+                    boolean ok = svc != null && svc.lockScreen();
+                    systemChat(ok ? "Đã khóa màn hình điện thoại."
+                            : "Không khóa được màn hình (cần Android 9+ "
+                                    + "và quyền trợ năng đã bật).");
+                } else if ("restart".equals(a) || "shutdown".equals(a)
+                        || "wake".equals(a)) {
+                    systemChat("Android không cho app khởi động lại/tắt/đánh thức "
+                            + "điện thoại từ xa.");
+                }
+                break;
+            }
+            case "chat": {
+                String msg = Json.str(json, "s");
+                if (msg != null && !msg.isEmpty()) {
+                    appendChat("Máy kia: " + msg);
+                    final String shown = msg;
+                    mainHandler.post(() -> Toast.makeText(this,
+                            "💬 " + shown, Toast.LENGTH_LONG).show());
+                    status = "💬 Máy kia: " + msg;
+                }
+                break;
+            }
             case "file-begin":
             case "file-end":
             case "file-cancel":
             case "file-done":
-                if (fileTransfer != null) fileTransfer.handleText(json);
+                if (peerApproved && fileTransfer != null) fileTransfer.handleText(json);
                 break;
             case "err": {
                 String m = Json.str(json, "m");
@@ -343,7 +557,7 @@ public class HostService extends Service {
             case "pong":
                 break;
             default:
-                executeControl(t, json);
+                if (peerApproved && !viewOnly) executeControl(t, json);
                 break;
         }
     }
@@ -477,6 +691,11 @@ public class HostService extends Service {
         stopping = true;
         running = false;
         instance = null;
+        pendingAccept = false;
+        peerApproved = false;
+        if (clipboardSync != null) clipboardSync.stop();
+        ControlAccessibilityService svc = ControlAccessibilityService.get();
+        if (svc != null) svc.hideBlankOverlay();
         stopAudio();
         if (fileTransfer != null) fileTransfer.cancelAll();
         peerOn = false;

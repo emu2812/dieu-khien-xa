@@ -86,6 +86,7 @@ GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o dist/dieu-khien
 - `autostart_windows.go` — bật/tắt tự chạy khi đăng nhập qua registry Run.
 - `background_windows.go` — chạy nền ẩn console, một bản duy nhất, nhật ký file.
 - `update_windows.go` — kiểm tra phiên bản qua `/api/version`, tải và tự thay exe mới.
+- `features_windows.go` — tính năng v6: clipboard, chất lượng hình, chỉ xem/khóa nhập/màn hình đen, lệnh hệ thống, chat, hỏi chấp nhận, nhật ký phiên.
 
 ## Chạy nền
 - Gõ lệnh `nen` trong cửa sổ chương trình: ẩn cửa sổ, vẫn chờ kết nối ở nền. Nhật ký ghi vào `dieu-khien-xa.log` cạnh chương trình.
@@ -109,3 +110,30 @@ Phiên bản đang chạy hiện ngay ở đầu cửa sổ chương trình và 
   hủy và bản cũ vẫn chạy bình thường, không bị ảnh hưởng.
 - Lưu ý: thư mục chứa `dieu-khien-xa.exe` phải ghi được thì mới tự cập
   nhật được (chương trình tạo file tạm + file cập nhật ngay cạnh exe).
+
+## Tính năng đợt 1 (giao thức v6, bản 6.0)
+
+- **Clipboard văn bản hai chiều**: copy chữ ở máy điều khiển thì dán được ở
+  máy này và ngược lại (tối đa 100KB, chỉ văn bản).
+- **Chất lượng hình**: máy điều khiển chọn mượt (960px/JPEG 45/~15fps),
+  rõ nét (1920px/JPEG 75/~8fps) hoặc tự động (1600px/JPEG 60/~12fps),
+  áp dụng ngay không cần kết nối lại. Độ trễ đo bằng ping2/pong2.
+- **Chỉ xem / khóa nhập / màn hình đen**: máy điều khiển bật chỉ xem thì
+  mọi lệnh chuột/phím bị bỏ qua. Khóa chuột/phím tại máy này dùng
+  BlockInput của Windows, thường cần chạy chương trình bằng quyền quản
+  trị (Run as administrator), không được sẽ báo rõ. Màn hình đen riêng tư
+  tắt màn hình vật lý (SC_MONITORPOWER) để người ngồi trước máy không thấy,
+  trong khi hình vẫn gửi cho người điều khiển trên đa số máy; một số
+  driver hình gửi đi cũng đen theo. Tắt khi máy điều khiển tắt chế độ
+  hoặc ngắt kết nối.
+- **Lệnh hệ thống**: máy điều khiển khóa máy, khởi động lại hoặc tắt máy
+  này (chậm 5 giây, hủy bằng `shutdown /a`).
+- **Chat trong phiên**: tin nhắn máy điều khiển gửi hiện trong cửa sổ
+  chương trình/nhật ký; gõ `chat <nội dung>` để trả lời.
+- **Hỏi chấp nhận**: gõ `hoi` để bật/tắt (lưu trong cấu hình, mặc định
+  tắt). Bật thì máy khác vào phải chờ bạn gõ `dongy` hoặc `tuchoi`;
+  chạy nền 30 giây không ai trả lời thì tự từ chối.
+- **Nhật ký phiên**: `dieu-khien-xa-phien.log` cạnh chương trình ghi
+  thời điểm máy điều khiển vào/ra, file gửi/nhận, lệnh hệ thống, chat.
+- **Link kết nối nhanh** chứa mã+mật khẩu hiện trong banner và lệnh
+  `help`, mở link là vào web điều khiển ngay (dùng để tạo mã QR).

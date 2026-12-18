@@ -1,6 +1,7 @@
 package com.dieukhienxa.app;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
@@ -23,6 +24,7 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -58,7 +60,23 @@ public class ViewerActivity extends Activity {
     private Thread audioThread;
     private final BlockingQueue<byte[]> audioQueue = new ArrayBlockingQueue<>(12);
     private EditText textInput;
+    // Đợt 1 (v6)
+    private ClipboardSync clipboardSync;
+    private TextView latencyView, chatLogView;
+    private EditText chatInput;
+    private Button qualityBtn, viewOnlyBtn, lockInputBtn, blankBtn;
+    private volatile boolean viewOnlyOn, lockInputOn, blankOn;
+    private int qualityIdx = 1; // 0 smooth, 1 auto, 2 sharp
     private final Handler ui = new Handler(Looper.getMainLooper());
+    private final Runnable pingLoop = new Runnable() {
+        @Override public void run() {
+            if (stopping) return;
+            if (peerOn) {
+                send("{\"t\":\"ping2\",\"ts\":" + System.currentTimeMillis() + "}");
+            }
+            ui.postDelayed(this, 3000);
+        }
+    };
     private final AtomicBoolean decoding = new AtomicBoolean(false);
 
     // Touch state
@@ -93,9 +111,15 @@ public class ViewerActivity extends Activity {
                 return true;
             }
         }, s -> ui.post(() -> fileStatusView.setText(s)));
+        clipboardSync = new ClipboardSync(this, new ClipboardSync.Sender() {
+            @Override public boolean connected() { return peerOn; }
+            @Override public void sendText(String json) { send(json); }
+        });
+        clipboardSync.start();
         buildUi();
         startKeepAliveService();
         connectLoop();
+        ui.postDelayed(pingLoop, 3000);
     }
 
     private Button smallBtn(String s, View.OnClickListener l) {
@@ -167,7 +191,71 @@ public class ViewerActivity extends Activity {
         row3.addView(smallBtn("📁 Gửi file", v -> pickFile()));
         audioBtn = smallBtn("🔊 Bật tiếng", v -> toggleAudio());
         row3.addView(audioBtn);
+        latencyView = new TextView(this);
+        latencyView.setTextColor(Color.rgb(147, 197, 253));
+        latencyView.setTextSize(13);
+        latencyView.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams latP = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        latencyView.setLayoutParams(latP);
+        row3.addView(latencyView);
         root.addView(row3);
+
+        LinearLayout row4 = new LinearLayout(this);
+        qualityBtn = smallBtn("Chất lượng: Tự động", v -> cycleQuality());
+        row4.addView(qualityBtn);
+        viewOnlyBtn = smallBtn("👁 Chỉ xem: Tắt", v -> {
+            viewOnlyOn = !viewOnlyOn;
+            send("{\"t\":\"viewonly\",\"on\":" + viewOnlyOn + "}");
+            viewOnlyBtn.setText(viewOnlyOn ? "👁 Chỉ xem: BẬT" : "👁 Chỉ xem: Tắt");
+        });
+        row4.addView(viewOnlyBtn);
+        lockInputBtn = smallBtn("Khóa nhập máy kia: Tắt", v -> {
+            lockInputOn = !lockInputOn;
+            send("{\"t\":\"lockinput\",\"on\":" + lockInputOn + "}");
+            lockInputBtn.setText(lockInputOn
+                    ? "Khóa nhập máy kia: BẬT" : "Khóa nhập máy kia: Tắt");
+        });
+        row4.addView(lockInputBtn);
+        blankBtn = smallBtn("Màn hình đen: Tắt", v -> {
+            blankOn = !blankOn;
+            send("{\"t\":\"blank\",\"on\":" + blankOn + "}");
+            blankBtn.setText(blankOn ? "Màn hình đen: BẬT" : "Màn hình đen: Tắt");
+        });
+        row4.addView(blankBtn);
+        root.addView(row4);
+
+        LinearLayout row5 = new LinearLayout(this);
+        row5.addView(smallBtn("🔒 Khóa máy kia", v -> confirmSys("lock",
+                "Khóa màn hình máy kia?")));
+        row5.addView(smallBtn("Khởi động lại máy kia", v -> confirmSys("restart",
+                "Khởi động lại máy kia? Phiên điều khiển sẽ ngắt.")));
+        row5.addView(smallBtn("Tắt máy kia", v -> confirmSys("shutdown",
+                "Tắt máy kia? Phiên điều khiển sẽ ngắt.")));
+        root.addView(row5);
+
+        chatLogView = new TextView(this);
+        chatLogView.setTextColor(Color.WHITE);
+        chatLogView.setTextSize(13);
+        chatLogView.setPadding(24, 4, 24, 4);
+        ScrollView chatScroll = new ScrollView(this);
+        chatScroll.addView(chatLogView);
+        LinearLayout.LayoutParams chatP = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 140);
+        chatScroll.setLayoutParams(chatP);
+        root.addView(chatScroll);
+
+        LinearLayout rowChat = new LinearLayout(this);
+        chatInput = new EditText(this);
+        chatInput.setHint("Nhắn tin cho máy kia");
+        chatInput.setTextColor(Color.WHITE);
+        chatInput.setHintTextColor(Color.GRAY);
+        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 3f);
+        chatInput.setLayoutParams(cp);
+        rowChat.addView(chatInput);
+        rowChat.addView(smallBtn("💬 Gửi", v -> sendChat()));
+        root.addView(rowChat);
 
         fileStatusView = new TextView(this);
         fileStatusView.setTextColor(Color.rgb(147, 197, 253));
@@ -242,6 +330,41 @@ public class ViewerActivity extends Activity {
                         + (remoteAudio ? "" : " — máy kia không phát được tiếng"));
                 break;
             }
+            case "clip": {
+                String clip = Json.str(json, "s");
+                if (clip != null && clipboardSync != null) clipboardSync.receive(clip);
+                break;
+            }
+            case "pong2": {
+                long ts = (long) Json.num(json, "ts", 0);
+                if (ts > 0) {
+                    long ms = System.currentTimeMillis() - ts;
+                    ui.post(() -> latencyView.setText("Độ trễ: " + ms + " ms"));
+                }
+                break;
+            }
+            case "chat": {
+                String msg = Json.str(json, "s");
+                if (msg != null && !msg.isEmpty()) appendChat("Máy kia: " + msg);
+                break;
+            }
+            case "wait-accept":
+            case "ask":
+                setStatus("Đang chờ máy kia chấp nhận…");
+                break;
+            case "accepted":
+                setStatus("Máy kia đã chấp nhận — đang điều khiển");
+                break;
+            case "rejected":
+                stopping = true;
+                setStatus("Máy kia đã từ chối kết nối");
+                ui.post(() -> {
+                    Toast.makeText(this, "Máy kia đã từ chối kết nối",
+                            Toast.LENGTH_LONG).show();
+                    finish();
+                });
+                if (ws != null) ws.close();
+                break;
             case "err": {
                 String m = Json.str(json, "m");
                 setStatus("Lỗi: " + (m == null ? "sai mã/mật khẩu" : m));
@@ -381,6 +504,46 @@ public class ViewerActivity extends Activity {
         }
     }
 
+    // ---------- đợt 1 (v6): chất lượng, hệ thống, chat ----------
+
+    private void cycleQuality() {
+        qualityIdx = (qualityIdx + 1) % 3;
+        String q = qualityIdx == 0 ? "smooth" : qualityIdx == 2 ? "sharp" : "auto";
+        String label = qualityIdx == 0 ? "Mượt" : qualityIdx == 2 ? "Rõ nét" : "Tự động";
+        qualityBtn.setText("Chất lượng: " + label);
+        send("{\"t\":\"quality\",\"q\":\"" + q + "\"}");
+    }
+
+    private void confirmSys(String action, String question) {
+        if (!peerOn) {
+            Toast.makeText(this, "Chưa kết nối được máy kia", Toast.LENGTH_LONG).show();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setMessage(question)
+                .setPositiveButton("Đồng ý", (d, w) ->
+                        send("{\"t\":\"sys\",\"a\":\"" + action + "\"}"))
+                .setNegativeButton("Hủy", null)
+                .show();
+    }
+
+    private void appendChat(String line) {
+        ui.post(() -> {
+            CharSequence cur = chatLogView.getText();
+            String next = cur.length() == 0 ? line : cur + "\n" + line;
+            if (next.length() > 4000) next = next.substring(next.length() - 4000);
+            chatLogView.setText(next);
+        });
+    }
+
+    private void sendChat() {
+        String s = chatInput.getText().toString().trim();
+        if (s.isEmpty()) return;
+        send("{\"t\":\"chat\",\"s\":\"" + Json.esc(s) + "\"}");
+        appendChat("Tôi: " + s);
+        chatInput.setText("");
+    }
+
     // ---------- file transfer ----------
 
     private void pickFile() {
@@ -494,6 +657,8 @@ public class ViewerActivity extends Activity {
             return;
         }
         stopping = true;
+        ui.removeCallbacks(pingLoop);
+        if (clipboardSync != null) clipboardSync.stop();
         try { stopService(new Intent(this, ViewerService.class)); }
         catch (Exception ignored) { }
         stopAudioPlayback();

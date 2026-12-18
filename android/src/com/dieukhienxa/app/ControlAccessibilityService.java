@@ -7,6 +7,14 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.graphics.Path;
 import android.os.Bundle;
+import android.graphics.Color;
+import android.graphics.PixelFormat;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 
@@ -38,8 +46,61 @@ public class ControlAccessibilityService extends AccessibilityService {
 
     @Override
     public void onDestroy() {
+        hideBlankOverlay();
         if (instance == this) instance = null;
         super.onDestroy();
+    }
+
+    /** Khóa màn hình (giao thức v6 sys lock); Android 9+ mới có global action này. */
+    public boolean lockScreen() {
+        if (Build.VERSION.SDK_INT < 28) return false;
+        try {
+            return performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    // ---- Màn hình đen riêng tư (v6 blank): overlay đen toàn màn hình
+    // qua cửa sổ trợ năng. Không chạm được qua overlay (NOT_TOUCHABLE)
+    // để người cầm máy vẫn thao tác được; HostService tạm dừng gửi hình
+    // khi bật blank vì MediaProjection chụp cả overlay.
+    private View blankView;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+
+    public void showBlankOverlay() {
+        mainHandler.post(() -> {
+            if (blankView != null) return;
+            try {
+                WindowManager wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+                if (wm == null) return;
+                View v = new View(this);
+                v.setBackgroundColor(Color.BLACK);
+                WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                        WindowManager.LayoutParams.MATCH_PARENT,
+                        WindowManager.LayoutParams.MATCH_PARENT,
+                        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                                | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                        PixelFormat.OPAQUE);
+                lp.gravity = Gravity.TOP | Gravity.START;
+                wm.addView(v, lp);
+                blankView = v;
+            } catch (Exception ignored) { }
+        });
+    }
+
+    public void hideBlankOverlay() {
+        mainHandler.post(() -> {
+            if (blankView == null) return;
+            try {
+                WindowManager wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+                if (wm != null) wm.removeView(blankView);
+            } catch (Exception ignored) { }
+            blankView = null;
+        });
     }
 
     @Override

@@ -60,3 +60,15 @@ Server relay binary cả hai chiều, chặn message >4MB.
 - Trang web hiện phiên bản mới nhất + nút tải bản mới cho điện thoại/máy tính.
 - App Android có nút "Kiểm tra cập nhật": so versionCode, có bản mới thì tải APK và mở trình cài đặt.
 - Windows có lệnh console "capnhat" và tự kiểm tra khi mở: có bản mới thì tải exe mới, tự thay thế và khởi động lại.
+
+## Bổ sung v6 — Đợt 1 danh sách tính năng (18/12/2026)
+Text mới (relay nguyên vẹn):
+- {"t":"clip","s":"..."} clipboard văn bản hai chiều (tối đa 100KB), phía nhận đặt vào clipboard máy mình; chống vòng lặp bằng nhớ nội dung vừa đặt.
+- {"t":"quality","q":"smooth|sharp|auto"} viewer yêu cầu chất lượng: smooth = bề ngang tối đa 960, JPEG 45, ~15fps; sharp = 1920/75/~8fps; auto = mặc định hiện tại. Host áp dụng ngay.
+- {"t":"ping2","ts":123} viewer gửi, host đáp {"t":"pong2","ts":123} để đo độ trễ thật.
+- {"t":"viewonly","on":true} host khóa điều khiển (chỉ xem); {"t":"lockinput","on":true} host khóa chuột/phím tại máy host (Windows BlockInput cần quyền admin, không được thì báo; Android bỏ qua có báo); {"t":"blank","on":true} màn hình đen riêng tư phía host (Windows tắt màn hình/overlay đen, Android overlay đen nếu vẽ được, không thì báo).
+- {"t":"sys","a":"lock|restart|shutdown|wake"} lệnh hệ thống phía host thực thi (Windows: khóa/khởi động lại/tắt máy; Android: khóa màn hình). Viewer phải xác nhận trước khi gửi restart/shutdown.
+- {"t":"chat","s":"..."} tin nhắn trong phiên hai chiều.
+- Host hỏi chấp nhận: khi viewer vào và host bật chế độ hỏi, host gửi {"t":"ask"} chờ người dùng bấm; viewer nhận {"t":"wait-accept"}; host đồng ý gửi {"t":"accepted"}, từ chối {"t":"rejected"} rồi đóng phiên viewer. Mặc định tắt (mã cố định của chủ máy vào thẳng), bật trong cài đặt host.
+- Danh bạ thiết bị: lưu cục bộ từng phía (tên + mã + mật khẩu), không gửi lên máy chủ.
+- QR kết nối: mã QR chứa link web kèm mã+mật khẩu dạng #code=...&pass=... để quét mở web điều khiển ngay.

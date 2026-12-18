@@ -7,7 +7,13 @@ import android.content.SharedPreferences;
 import android.net.Uri;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.media.projection.MediaProjectionManager;
 import android.os.Build;
@@ -21,6 +27,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Switch;
@@ -52,7 +59,14 @@ public class MainActivity extends Activity {
     private String latestVersionName = "", latestUrl = "";
     private boolean updateBusy;
     private EditText codeInput, passInput, fixedCodeInput, fixedPassInput;
-    private Switch fixedSwitch;
+    private Switch fixedSwitch, askSwitch;
+    // Đợt 1 (v6)
+    private ImageView qrView;
+    private TextView qrLinkView, hostChatLog;
+    private LinearLayout acceptRow, hostChatBox, addressBox;
+    private EditText hostChatInput, addrNameInput;
+    private String lastQrKey = "";
+    private String lastChatShown = "\u0000";
     private LinearLayout fixedBox;
     private String code, pass;
     private boolean fixedMode;
@@ -62,6 +76,8 @@ public class MainActivity extends Activity {
     private static final String KEY_FIXED_ON = "fixed_on";
     private static final String KEY_FIXED_CODE = "fixed_code";
     private static final String KEY_FIXED_PASS = "fixed_pass";
+    private static final String KEY_ASK_ACCEPT = "ask_accept";
+    private static final String KEY_ADDRESS_BOOK = "address_book";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -207,6 +223,29 @@ public class MainActivity extends Activity {
         root.addView(modeView, lp(8));
         refreshCodeViews();
 
+        qrView = new ImageView(this);
+        LinearLayout.LayoutParams qrP = new LinearLayout.LayoutParams(560, 560);
+        qrP.topMargin = 16;
+        qrP.gravity = Gravity.CENTER_HORIZONTAL;
+        qrView.setLayoutParams(qrP);
+        qrView.setBackgroundColor(Color.WHITE);
+        root.addView(qrView);
+        root.addView(label("Quét mã QR để mở web điều khiển ngay (đã kèm mã + mật khẩu):",
+                13, false), lp(8));
+        qrLinkView = label("", 12, false);
+        root.addView(qrLinkView, lp(4));
+        Button copyLinkBtn = button("Sao chép link kết nối");
+        copyLinkBtn.setOnClickListener(v -> {
+            ClipboardManager cm = (ClipboardManager)
+                    getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("dkx", connectLink()));
+                toast("Đã sao chép link kết nối");
+            }
+        });
+        root.addView(copyLinkBtn, lp(8));
+        refreshQr();
+
         fixedSwitch = new Switch(this);
         fixedSwitch.setText("Dùng mã cố định");
         fixedSwitch.setTextSize(16);
@@ -270,6 +309,20 @@ public class MainActivity extends Activity {
             }
         });
 
+        askSwitch = new Switch(this);
+        askSwitch.setText("Hỏi chấp nhận khi có người kết nối");
+        askSwitch.setTextSize(16);
+        askSwitch.setChecked(prefs().getBoolean(KEY_ASK_ACCEPT, false));
+        askSwitch.setOnCheckedChangeListener((btn, checked) -> {
+            prefs().edit().putBoolean(KEY_ASK_ACCEPT, checked).apply();
+            toast(checked
+                    ? "Bật: máy kia vào phải chờ bạn bấm Chấp nhận"
+                    : "Tắt: ai có mã + mật khẩu là vào thẳng");
+        });
+        root.addView(askSwitch, lp(16));
+        root.addView(label("Mặc định tắt để mã cố định của chính bạn vào thẳng. "
+                + "Bật lên khi cho người khác mượn mã.", 13, false), lp(4));
+
         root.addView(label("Lưu ý: Android bắt xác nhận chia sẻ màn hình mỗi lần "
                 + "bấm Bắt đầu, kể cả khi dùng mã cố định. App không tự phát "
                 + "màn hình sau khi khởi động lại điện thoại.", 13, false), lp(12));
@@ -332,6 +385,47 @@ public class MainActivity extends Activity {
         hostStatus = label("", 15, false);
         root.addView(hostStatus, lp(16));
 
+        acceptRow = new LinearLayout(this);
+        acceptRow.setOrientation(LinearLayout.HORIZONTAL);
+        acceptRow.setVisibility(View.GONE);
+        Button acceptBtn = button("✓ Chấp nhận");
+        acceptBtn.setOnClickListener(v -> HostService.answerAccept(true));
+        LinearLayout.LayoutParams accP = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        acceptRow.addView(acceptBtn, accP);
+        Button rejectBtn = button("✗ Từ chối");
+        rejectBtn.setOnClickListener(v -> HostService.answerAccept(false));
+        LinearLayout.LayoutParams rejP = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        acceptRow.addView(rejectBtn, rejP);
+        root.addView(acceptRow, lp(12));
+
+        hostChatBox = new LinearLayout(this);
+        hostChatBox.setOrientation(LinearLayout.VERTICAL);
+        hostChatBox.setVisibility(View.GONE);
+        hostChatBox.addView(label("💬 Chat với máy kia", 16, true), lp(16));
+        hostChatLog = label("", 14, false);
+        hostChatBox.addView(hostChatLog, lp(8));
+        LinearLayout hostChatRow = new LinearLayout(this);
+        hostChatRow.setOrientation(LinearLayout.HORIZONTAL);
+        hostChatInput = new EditText(this);
+        hostChatInput.setHint("Trả lời máy kia");
+        hostChatInput.setTextSize(16);
+        LinearLayout.LayoutParams hcp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 3f);
+        hostChatRow.addView(hostChatInput, hcp);
+        Button hostChatSend = button("Gửi");
+        hostChatSend.setOnClickListener(v -> {
+            String text = hostChatInput.getText().toString();
+            if (!text.trim().isEmpty()) {
+                HostService.sendChat(text);
+                hostChatInput.setText("");
+            }
+        });
+        hostChatRow.addView(hostChatSend);
+        hostChatBox.addView(hostChatRow, lp(8));
+        root.addView(hostChatBox);
+
         // ---- Viewer section ----
         root.addView(label("B. Điều khiển máy khác", 19, true), lp(64));
         root.addView(label("Nhập mã và mật khẩu hiển thị trên máy kia:", 14, false), lp(12));
@@ -363,6 +457,21 @@ public class MainActivity extends Activity {
         });
         root.addView(connectBtn, lp(16));
 
+        root.addView(label("Danh bạ thiết bị", 17, true), lp(40));
+        root.addView(label("Lưu tên + mã + mật khẩu ngay trên điện thoại này "
+                + "(không gửi lên máy chủ). Bấm tên máy là kết nối ngay.", 13, false), lp(8));
+        addrNameInput = new EditText(this);
+        addrNameInput.setHint("Tên máy, ví dụ: Máy tính ở nhà");
+        addrNameInput.setTextSize(16);
+        root.addView(addrNameInput, lp(8));
+        Button saveAddrBtn = button("Lưu mã đang nhập vào danh bạ");
+        saveAddrBtn.setOnClickListener(v -> saveAddress());
+        root.addView(saveAddrBtn, lp(8));
+        addressBox = new LinearLayout(this);
+        addressBox.setOrientation(LinearLayout.VERTICAL);
+        root.addView(addressBox, lp(8));
+        rebuildAddressBook();
+
         setContentView(scroll);
     }
 
@@ -375,6 +484,125 @@ public class MainActivity extends Activity {
                     : "Đang dùng: mã ngẫu nhiên (đổi mỗi lần mở app)");
         }
         if (newCodeBtn != null) newCodeBtn.setEnabled(!fixedMode);
+        refreshQr();
+    }
+
+    private String connectLink() {
+        return "https://" + HostService.SERVER_HOST
+                + "/#code=" + code + "&pass=" + pass;
+    }
+
+    // Vẽ QR link kết nối (bộ mã hóa tự viết QrCode, không thư viện ngoài).
+    private void refreshQr() {
+        if (qrView == null) return;
+        String link = connectLink();
+        if (link.equals(lastQrKey)) return;
+        lastQrKey = link;
+        if (qrLinkView != null) qrLinkView.setText(link);
+        boolean[][] matrix = QrCode.encode(link);
+        if (matrix == null) {
+            qrView.setImageBitmap(null);
+            if (qrLinkView != null) {
+                qrLinkView.setText(link + "\n(Link quá dài, không vẽ được QR — "
+                        + "dùng nút Sao chép link)");
+            }
+            return;
+        }
+        int n = matrix.length;
+        int quiet = 4;
+        int scale = Math.max(1, 560 / (n + quiet * 2));
+        int px = (n + quiet * 2) * scale;
+        Bitmap bmp = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bmp);
+        canvas.drawColor(Color.WHITE);
+        Paint paint = new Paint();
+        paint.setColor(Color.BLACK);
+        for (int y = 0; y < n; y++) {
+            for (int x = 0; x < n; x++) {
+                if (matrix[y][x]) {
+                    canvas.drawRect((x + quiet) * scale, (y + quiet) * scale,
+                            (x + quiet + 1) * scale, (y + quiet + 1) * scale, paint);
+                }
+            }
+        }
+        qrView.setImageBitmap(bmp);
+    }
+
+    // ---- Danh bạ thiết bị (lưu cục bộ: tên \t mã \t mật khẩu mỗi dòng) ----
+    private void saveAddress() {
+        String name = addrNameInput.getText().toString()
+                .replace("\t", " ").replace("\n", " ").trim();
+        String c = codeInput.getText().toString().trim();
+        String p = passInput.getText().toString().trim();
+        if (name.isEmpty()) {
+            toast("Nhập tên máy trước đã");
+            addrNameInput.requestFocus();
+            return;
+        }
+        if (!validFixedCode(c) || !validFixedPass(p)) {
+            toast("Mã phải đủ 6 số, mật khẩu từ 4 đến 8 số");
+            return;
+        }
+        String cur = prefs().getString(KEY_ADDRESS_BOOK, "");
+        StringBuilder sb = new StringBuilder();
+        if (!cur.isEmpty()) {
+            for (String line : cur.split("\n")) {
+                String[] parts = line.split("\t", -1);
+                if (parts.length == 3 && parts[1].equals(c)) continue; // ghi đè cùng mã
+                if (sb.length() > 0) sb.append("\n");
+                sb.append(line);
+            }
+        }
+        if (sb.length() > 0) sb.append("\n");
+        sb.append(name).append("\t").append(c).append("\t").append(p);
+        prefs().edit().putString(KEY_ADDRESS_BOOK, sb.toString()).apply();
+        addrNameInput.setText("");
+        rebuildAddressBook();
+        toast("Đã lưu vào danh bạ: " + name);
+    }
+
+    private void rebuildAddressBook() {
+        if (addressBox == null) return;
+        addressBox.removeAllViews();
+        String cur = prefs().getString(KEY_ADDRESS_BOOK, "");
+        if (cur.isEmpty()) {
+            addressBox.addView(label("Chưa có máy nào trong danh bạ.", 14, false), lp(4));
+            return;
+        }
+        for (String line : cur.split("\n")) {
+            final String[] parts = line.split("\t", -1);
+            if (parts.length != 3) continue;
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            Button entry = button(parts[0] + "  (mã " + parts[1] + ")");
+            entry.setOnClickListener(v -> {
+                codeInput.setText(parts[1]);
+                passInput.setText(parts[2]);
+                Intent i = new Intent(this, ViewerActivity.class);
+                i.putExtra("code", parts[1]);
+                i.putExtra("pass", parts[2]);
+                startActivity(i);
+            });
+            LinearLayout.LayoutParams ep = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            row.addView(entry, ep);
+            Button del = button("Xóa");
+            del.setOnClickListener(v -> {
+                String now = prefs().getString(KEY_ADDRESS_BOOK, "");
+                StringBuilder sb = new StringBuilder();
+                for (String l : now.split("\n")) {
+                    String[] pp = l.split("\t", -1);
+                    if (pp.length == 3 && pp[1].equals(parts[1])) continue;
+                    if (sb.length() > 0) sb.append("\n");
+                    sb.append(l);
+                }
+                prefs().edit().putString(KEY_ADDRESS_BOOK, sb.toString()).apply();
+                rebuildAddressBook();
+                toast("Đã xóa khỏi danh bạ: " + parts[0]);
+            });
+            row.addView(del);
+            addressBox.addView(row, lp(6));
+        }
     }
 
     private void startHost() {
@@ -429,7 +657,20 @@ public class MainActivity extends Activity {
                     : "1. Bật quyền trợ năng (để máy kia chạm/vuốt được)");
             startBtn.setEnabled(!HostService.running);
             stopBtn.setEnabled(HostService.running);
-            sendFileBtn.setEnabled(HostService.running && HostService.peerOn);
+            sendFileBtn.setEnabled(HostService.running && HostService.peerApproved);
+            if (acceptRow != null) {
+                acceptRow.setVisibility(HostService.pendingAccept
+                        ? View.VISIBLE : View.GONE);
+            }
+            if (hostChatBox != null) {
+                hostChatBox.setVisibility(HostService.running
+                        ? View.VISIBLE : View.GONE);
+                if (!HostService.chatLog.equals(lastChatShown)) {
+                    lastChatShown = HostService.chatLog;
+                    hostChatLog.setText(HostService.chatLog.isEmpty()
+                            ? "(chưa có tin nhắn)" : HostService.chatLog);
+                }
+            }
             if (batteryBtn != null) {
                 batteryBtn.setText(batteryExempt()
                         ? "Chạy nền: ĐÃ BỎ QUA TỐI ƯU PIN ✓"
