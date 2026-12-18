@@ -180,6 +180,9 @@ public class HostService extends Service {
     private int screenW, screenH, densityDpi;
     private volatile boolean stopping;
     private long lastFrameAt;
+    private long lastSentFrameAt;
+    private int lastFrameHash;
+    private boolean wakeLockActive;
 
     @Override
     public IBinder onBind(Intent intent) { return null; }
@@ -235,7 +238,7 @@ public class HostService extends Service {
         });
         clipboardSync.start();
         status = "Đang kết nối máy chủ…";
-        acquireWakeLock();
+        updateWakeLock(false);
         try {
             setupCapture();
         } catch (Exception e) {
@@ -319,12 +322,27 @@ public class HostService extends Service {
         super.onTaskRemoved(rootIntent);
     }
 
-    private void acquireWakeLock() {
+    /**
+     * Có người điều khiển: giữ CPU để hình/phím không khựng khi tắt màn
+     * hình. Chưa có người: chỉ giữ từng đợt 60 giây cho kết nối chờ/nối
+     * lại, tránh wakelock vô hạn hao pin cả ngày (foreground service vẫn
+     * giữ tiến trình + thông báo thường trực).
+     */
+    private synchronized void updateWakeLock(boolean active) {
         try {
-            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "dkx:host");
-            wakeLock.setReferenceCounted(false);
-            wakeLock.acquire();
+            if (wakeLock == null) {
+                PowerManager pm = (PowerManager)
+                        getSystemService(Context.POWER_SERVICE);
+                if (pm == null) return;
+                wakeLock = pm.newWakeLock(
+                        PowerManager.PARTIAL_WAKE_LOCK, "dkx:host");
+                wakeLock.setReferenceCounted(false);
+            }
+            if (active == wakeLockActive && wakeLock.isHeld()) return;
+            if (wakeLock.isHeld()) wakeLock.release();
+            wakeLockActive = active;
+            if (active) wakeLock.acquire();
+            else wakeLock.acquire(60_000);
         } catch (Exception ignored) { }
     }
 
@@ -372,19 +390,38 @@ public class HostService extends Service {
             if (now - lastFrameAt < qualityGapMs) return;
             lastFrameAt = now;
 
+            int frameW = image.getWidth(), frameH = image.getHeight();
+            if (frameW > 0 && frameH > 0
+                    && (frameW != screenW || frameH != screenH)) {
+                // Xoay màn hình/đổi kích thước: cập nhật kích thước thật
+                // để tọa độ chạm không lệch, báo lại cho phía xem.
+                screenW = frameW;
+                screenH = frameH;
+                lastFrameHash = 0;
+                if (peerApproved) sendInfo();
+            }
             Image.Plane plane = image.getPlanes()[0];
             ByteBuffer buffer = plane.getBuffer();
             int pixelStride = plane.getPixelStride();
             int rowStride = plane.getRowStride();
-            int rowPadding = rowStride - pixelStride * screenW;
+            int rowPadding = rowStride - pixelStride * frameW;
             Bitmap bitmap = Bitmap.createBitmap(
-                    screenW + rowPadding / pixelStride, screenH, Bitmap.Config.ARGB_8888);
+                    frameW + rowPadding / pixelStride, frameH, Bitmap.Config.ARGB_8888);
             bitmap.copyPixelsFromBuffer(buffer);
             if (rowPadding > 0) {
-                Bitmap cropped = Bitmap.createBitmap(bitmap, 0, 0, screenW, screenH);
+                Bitmap cropped = Bitmap.createBitmap(bitmap, 0, 0, frameW, frameH);
                 bitmap.recycle();
                 bitmap = cropped;
             }
+            // Màn hình tĩnh: lấy mẫu 16x16 điểm, giống khung trước thì
+            // bỏ qua nén/gửi (đỡ CPU + mạng + pin), chỉ gửi lại mỗi
+            // 4 giây làm nhịp sống để phía xem biết vẫn còn hình.
+            int hash = sampleHash(bitmap);
+            if (hash == lastFrameHash && now - lastSentFrameAt < 4000) {
+                bitmap.recycle();
+                return;
+            }
+            lastFrameHash = hash;
             if (bitmap.getWidth() > qualityMaxW) {
                 int w = qualityMaxW;
                 int h = Math.max(1, bitmap.getHeight() * w / bitmap.getWidth());
@@ -400,15 +437,29 @@ public class HostService extends Service {
             msg[0] = 0x01;
             System.arraycopy(jpeg, 0, msg, 1, jpeg.length);
             ws.sendBinary(msg);
+            lastSentFrameAt = now;
         } catch (Exception ignored) {
         } finally {
             if (image != null) image.close();
         }
     }
 
+    private static int sampleHash(Bitmap bmp) {
+        int w = bmp.getWidth(), h = bmp.getHeight();
+        int hash = w * 31 + h;
+        for (int gy = 0; gy < 16; gy++) {
+            int y = Math.min(h - 1, (gy * h) / 16);
+            for (int gx = 0; gx < 16; gx++) {
+                int x = Math.min(w - 1, (gx * w) / 16);
+                hash = hash * 31 + bmp.getPixel(x, y);
+            }
+        }
+        return hash;
+    }
+
     private void connectWs() {
         wsThread = new Thread(() -> {
-            int backoff = 2000;
+            int backoff = 500;
             while (!stopping) {
                 String path = "/ws?role=host&code=" + code + "&pass=" + pass;
                 ws = new WsClient(SERVER_HOST, path, new WsClient.Listener() {
@@ -433,20 +484,21 @@ public class HostService extends Service {
                         stopAudio();
                         stopMicPlayback();
                         if (fileTransfer != null) fileTransfer.cancelAll();
-                        if (!stopping) status = reason + " — đang kết nối lại…";
+                        updateWakeLock(false);
+                    if (!stopping) status = reason + " — đang kết nối lại…";
                     }
                 });
                 ws.setEncryption(code, pass);
                 try {
                     ws.connect(); // blocks until closed
-                    backoff = 2000;
+                    backoff = 500;
                 } catch (Exception e) {
                     if (!stopping) status = "Không kết nối được: " + e.getMessage();
                 }
                 if (stopping) break;
                 refreshNotification();
                 try { Thread.sleep(backoff); } catch (InterruptedException e) { break; }
-                backoff = Math.min(30000, backoff * 2);
+                backoff = Math.min(30000, Math.max(1000, backoff * 2));
             }
         }, "dkx-host-ws");
         wsThread.setDaemon(true);
@@ -479,6 +531,8 @@ public class HostService extends Service {
         pendingAccept = false;
         if (accept) {
             peerApproved = true;
+            updateWakeLock(true);
+            lastFrameHash = 0;
             status = "Máy khác đang điều khiển điện thoại này ("
                     + Math.max(1, viewers) + " người xem)";
             sendJson("{\"t\":\"accepted\"}");
@@ -620,6 +674,8 @@ public class HostService extends Service {
                     stopMicPlayback();
                     if (fileTransfer != null) fileTransfer.cancelAll();
                 }
+                updateWakeLock(peerApproved);
+                if (peerApproved) lastFrameHash = 0;
                 refreshNotification();
                 break;
             }
@@ -684,6 +740,7 @@ public class HostService extends Service {
                 } else {
                     qualityMaxW = 1280; qualityJpeg = 60; qualityGapMs = 83;
                 }
+                lastFrameHash = 0; // đổi chất lượng: gửi ngay khung mới
                 break;
             }
             case "ping2": {
@@ -893,22 +950,27 @@ public class HostService extends Service {
         fileTransfer.sendLocalFile(f);
     }
 
+    private static float clamp01(float v) {
+        if (Float.isNaN(v)) return 0f;
+        return Math.max(0f, Math.min(1f, v));
+    }
+
     private void executeControl(String t, String json) {
         ControlAccessibilityService svc = ControlAccessibilityService.get();
         if (svc == null) {
             status = "Chưa bật quyền trợ năng — chưa điều khiển được";
             return;
         }
-        float x = (float) Json.num(json, "x", 0) * screenW;
-        float y = (float) Json.num(json, "y", 0) * screenH;
+        float x = clamp01((float) Json.num(json, "x", 0)) * Math.max(0, screenW - 1);
+        float y = clamp01((float) Json.num(json, "y", 0)) * Math.max(0, screenH - 1);
         switch (t) {
             case "tap": svc.tap(x, y); break;
             case "swipe":
                 svc.swipe(
-                        (float) Json.num(json, "x1", 0) * screenW,
-                        (float) Json.num(json, "y1", 0) * screenH,
-                        (float) Json.num(json, "x2", 0) * screenW,
-                        (float) Json.num(json, "y2", 0) * screenH,
+                        clamp01((float) Json.num(json, "x1", 0)) * Math.max(0, screenW - 1),
+                        clamp01((float) Json.num(json, "y1", 0)) * Math.max(0, screenH - 1),
+                        clamp01((float) Json.num(json, "x2", 0)) * Math.max(0, screenW - 1),
+                        clamp01((float) Json.num(json, "y2", 0)) * Math.max(0, screenH - 1),
                         (long) Json.num(json, "ms", 300));
                 break;
             case "down": svc.down(x, y); break;

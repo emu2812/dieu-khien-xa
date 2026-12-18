@@ -73,6 +73,69 @@ func qualityParams() (int, int, time.Duration) {
 	return qualityMax, qualityJPG, qualityGap
 }
 
+// Tự động theo mạng: mức 0 = trần viewer yêu cầu, 1..3 giảm dần bề ngang,
+// JPEG và fps khi gửi khung chậm (mạng yếu), tăng lại khi gửi nhanh ổn định.
+// Không bao giờ vượt trần chất lượng viewer đã chọn.
+var (
+	adaptMu    sync.Mutex
+	adaptLevel int
+	adaptGood  int
+)
+
+func effectiveQuality() (int, int, time.Duration) {
+	maxW, jpg, gap := qualityParams()
+	adaptMu.Lock()
+	lvl := adaptLevel
+	adaptMu.Unlock()
+	switch lvl {
+	case 1:
+		return maxW * 3 / 4, jpg - 8, gap * 3 / 2
+	case 2:
+		return maxW / 2, jpg - 15, gap * 2
+	case 3:
+		w := maxW / 3
+		if w < 480 {
+			w = 480
+		}
+		j := jpg - 22
+		if j < 30 {
+			j = 30
+		}
+		return w, j, gap * 3
+	}
+	return maxW, jpg, gap
+}
+
+// adaptObserve nhận thời gian gửi một khung để chỉnh mức tự động.
+func adaptObserve(sendDur time.Duration, frameBytes int) {
+	adaptMu.Lock()
+	defer adaptMu.Unlock()
+	slow := sendDur > 300*time.Millisecond ||
+		(frameBytes > 250*1024 && sendDur > 180*time.Millisecond)
+	if slow {
+		adaptGood = 0
+		if adaptLevel < 3 {
+			adaptLevel++
+		}
+		return
+	}
+	if sendDur < 70*time.Millisecond {
+		adaptGood++
+		if adaptGood >= 40 && adaptLevel > 0 {
+			adaptLevel--
+			adaptGood = 0
+		}
+	} else {
+		adaptGood = 0
+	}
+}
+
+func adaptReset() {
+	adaptMu.Lock()
+	adaptLevel, adaptGood = 0, 0
+	adaptMu.Unlock()
+}
+
 func connectLink(code, pass string) string {
 	return fmt.Sprintf("https://%s/#code=%s&pass=%s", serverHost, code, pass)
 }

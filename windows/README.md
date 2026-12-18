@@ -222,3 +222,9 @@ Phiên bản đang chạy hiện ngay ở đầu cửa sổ chương trình và 
   được, đừng chia sẻ mã/mật khẩu rộng rãi và ưu tiên link mời một lần.
 - **In từ xa**: nút in khung hình đang xem nằm phía người xem (web/
   Android); bản Windows host không cần làm gì thêm.
+
+## Tối ưu thực tế (bản 9.1)
+- Hình tự động theo mạng: gửi khung chậm thì tự giảm bề ngang/JPEG/fps, nhanh ổn định thì tăng lại, không vượt chất lượng phía xem đã chọn. Màn hình tĩnh không gửi lại khung, kiểm thưa dần để đỡ CPU; không ai xem thì không chụp màn hình.
+- Kết nối lại tức thì: chờ nối lại bắt đầu 0,5 giây, tối đa 15 giây; phiên từng sống tốt hoặc máy vừa thức dậy sau khi ngủ thì nối lại ngay, giữ mã cố định.
+- Tọa độ chuột theo DPI từng màn hình, phím mũi tên/Delete/Home/End/PageUp/PageDown gửi đúng phím mở rộng, Ctrl/Alt kèm chữ không phân biệt hoa thường, thêm cuộn ngang.
+- Console gọn: mở lên chỉ hiện mã, mật khẩu, link, trạng thái và gợi ý lệnh help.

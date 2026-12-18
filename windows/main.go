@@ -218,14 +218,13 @@ func main() {
 	code := randomDigits(6)
 	pass := randomDigits(4)
 	fixed := false
-	var fixedPath string
 	if cfg, err := loadFixedConfig(); err != nil {
 		fmt.Println("Cấu hình mã cố định lỗi:", err)
 		fmt.Println("Tạm dùng mã ngẫu nhiên. Gõ lệnh macodinh để đặt lại mã cố định.")
 	} else if cfg != nil {
 		askAccept.Store(cfg.ask)
 		if cfg.code != "" {
-			code, pass, fixed, fixedPath = cfg.code, cfg.pass, true, cfg.path
+			code, pass, fixed = cfg.code, cfg.pass, true
 		}
 	}
 	credMu.Lock()
@@ -237,43 +236,16 @@ func main() {
 		name = "May tinh Windows"
 	}
 
-	fmt.Println("==============================================")
-	fmt.Println("  ĐIỀU KHIỂN XA — máy tính này đang chờ kết nối")
-	fmt.Printf("  Phiên bản: %s\n", appVersion)
-	fmt.Println("==============================================")
-	if fixed {
-		fmt.Println("  Đang dùng mã cố định (dùng lại mọi lần mở).")
-		fmt.Printf("  Cấu hình lưu tại: %s\n", fixedPath)
-	} else {
-		fmt.Println("  Đang dùng mã ngẫu nhiên (đổi mỗi lần mở).")
-		fmt.Println("  Muốn mã cố định, gõ: macodinh <mã 6 số> <mật khẩu 4-8 số>")
-	}
-	fmt.Printf("  Mã kết nối: %s\n", code)
-	fmt.Printf("  Mật khẩu:   %s\n", pass)
-	fmt.Printf("  Link kết nối nhanh: %s\n", connectLink(code, pass))
-	if askAccept.Load() {
-		fmt.Println("  Hỏi chấp nhận: ĐANG BẬT (gõ hoi để tắt).")
-	}
-	fmt.Println("  Nhập mã và mật khẩu này trên điện thoại")
-	fmt.Println("  hoặc máy tính kia để điều khiển máy này.")
-	fmt.Println("  Gửi file sang máy kia: kéo file thả lên file")
-	fmt.Println("  chương trình này, hoặc gõ: gui <đường dẫn file>")
-	fmt.Println("  Mã hóa đầu-cuối: sẵn sàng, tự bật khi máy điều khiển hỗ trợ.")
-	fmt.Println("  Link hỗ trợ một lần cho người khác vào xem/điều khiển: gõ moi")
-	fmt.Println("  (link dùng một lần trong 30 phút, tự sao chép để dán gửi đi).")
-	fmt.Println("  Gõ help để xem mọi lệnh. Gõ nen để ẩn cửa sổ, chạy nền.")
-	fmt.Println("  Nhấn Ctrl+C để dừng.")
-	fmt.Println("----------------------------------------------")
-
-	// Dò âm thanh loopback một lần để báo đúng trong info.
+	fmt.Printf("ĐIỀU KHIỂN XA %s — Mã: %s  Mật khẩu: %s (%s)\n", appVersion, code, pass,
+		map[bool]string{true: "cố định", false: "ngẫu nhiên"}[fixed])
+	fmt.Printf("Link: %s\n", connectLink(code, pass))
+	fmt.Println("Đang chờ kết nối. Gõ help xem lệnh, nen chạy nền, Ctrl+C dừng.")
+	// Dò âm thanh loopback một lần để báo đúng trong info (im lặng nếu ổn).
 	var audioMsg string
 	audioAvailable, audioMsg = probeAudio()
-	if audioAvailable {
-		fmt.Printf("Âm thanh máy tính: sẵn sàng phát sang máy kia (%s).\n", audioMsg)
-	} else {
-		fmt.Printf("Âm thanh máy tính: không phát được (%s). Chương trình vẫn chạy bình thường.\n", audioMsg)
+	if !audioAvailable {
+		fmt.Printf("Âm thanh máy tính: không phát được (%s).\n", audioMsg)
 	}
-	fmt.Println("----------------------------------------------")
 
 	// File kéo thả lên exe đến qua tham số dòng lệnh: xếp hàng gửi
 	// ngay khi có viewer kết nối.
@@ -298,28 +270,39 @@ func main() {
 
 	// Vòng lặp kết nối lại: giữ nguyên mã + mật khẩu, trừ khi người dùng
 	// đổi mã bằng lệnh console thì kết nối lại ngay bằng mã mới.
-	backoff := 2 * time.Second
+	backoff := 500 * time.Millisecond
 	for {
 		code, pass, _, restart := snapshotCreds()
+		started := time.Now()
 		err := runSession(code, pass, name, restart)
+		if time.Since(started) > 30*time.Second {
+			backoff = 500 * time.Millisecond // phiên từng sống tốt: nối lại tức thì
+		}
 		select {
 		case <-restart:
-			// Vừa đổi mã: nối lại ngay, không chờ backoff.
-			backoff = 2 * time.Second
+			backoff = 500 * time.Millisecond
 			continue
 		default:
 		}
 		if err != nil {
-			fmt.Printf("Mất kết nối (%v). Đang kết nối lại sau %s...\n", err, backoff)
+			fmt.Printf("Mất kết nối. Đang nối lại sau %s...\n", backoff)
 		}
+		sleepStart := time.Now()
 		select {
 		case <-restart:
-			backoff = 2 * time.Second
+			backoff = 500 * time.Millisecond
 			continue
 		case <-time.After(backoff):
 		}
-		if backoff < 30*time.Second {
+		if time.Since(sleepStart) > backoff+5*time.Second {
+			backoff = 500 * time.Millisecond // máy vừa thức dậy sau khi ngủ
+			continue
+		}
+		if backoff < 15*time.Second {
 			backoff *= 2
+			if backoff > 15*time.Second {
+				backoff = 15 * time.Second
+			}
 		}
 	}
 }
@@ -788,16 +771,23 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 	var lastHash uint64
 	var lastSent time.Time
 	lastForce := forceFrame.Load()
+	staticStreak := 0
+	adaptReset()
 	for {
-		_, _, gap := qualityParams()
+		_, _, gap := effectiveQuality()
+		wait := gap
+		if staticStreak > 24 {
+			wait = 500 * time.Millisecond // màn hình tĩnh lâu: kiểm thưa, đỡ CPU
+		}
 		select {
 		case <-restart:
 			return nil // đổi mã: vòng ngoài nối lại ngay bằng mã mới
 		case err := <-done:
 			return err
-		case <-time.After(gap):
+		case <-time.After(wait):
 			if !peerOn.Load() {
-				continue
+				staticStreak = 0
+				continue // không ai xem: không chụp màn hình
 			}
 			img, err := captureScreen()
 			if err != nil {
@@ -807,10 +797,15 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 			now := time.Now()
 			forced := forceFrame.Load() != lastForce
 			lastForce = forceFrame.Load()
-			if !forced && h == lastHash && now.Sub(lastSent) < time.Second {
-				continue
+			if !forced && h == lastHash {
+				staticStreak++
+				if now.Sub(lastSent) < 2*time.Second {
+					continue // hình tĩnh: không gửi lại
+				}
+			} else {
+				staticStreak = 0
 			}
-			qMax, qJPG, _ := qualityParams()
+			qMax, qJPG, _ := effectiveQuality()
 			small := scaleDown(img, qMax)
 			var buf bytes.Buffer
 			if err := jpeg.Encode(&buf, small, &jpeg.Options{Quality: qJPG}); err != nil {
@@ -819,9 +814,11 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 			payload := make([]byte, 1+buf.Len())
 			payload[0] = 0x01 // khung hình JPEG theo giao thức v2
 			copy(payload[1:], buf.Bytes())
+			sendStart := time.Now()
 			if err := ws.writeBinary(payload); err != nil {
 				return err
 			}
+			adaptObserve(time.Since(sendStart), len(payload))
 			lastHash = h
 			lastSent = now
 		}

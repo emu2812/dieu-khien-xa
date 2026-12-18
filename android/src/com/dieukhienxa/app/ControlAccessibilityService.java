@@ -228,9 +228,16 @@ public class ControlAccessibilityService extends AccessibilityService {
             // there is a real selection/caret inside existing text.
             int selStart = node.getTextSelectionStart();
             String next;
+            CharSequence hint = Build.VERSION.SDK_INT >= 26
+                    ? node.getHintText() : null;
             if (selStart >= 0 && selStart <= existing.length()) {
-                int selEnd = Math.max(selStart, node.getTextSelectionEnd());
+                int selEnd = Math.min(existing.length(),
+                        Math.max(selStart, node.getTextSelectionEnd()));
                 next = existing.substring(0, selStart) + s + existing.substring(selEnd);
+            } else if (hint != null && existing.contentEquals(hint)) {
+                // Ô trống lộ chữ gợi ý qua getText(): không nối vào gợi ý,
+                // giữ nguyên dấu tiếng Việt của chữ gửi sang.
+                next = s;
             } else {
                 next = existing + s;
             }
@@ -243,6 +250,14 @@ public class ControlAccessibilityService extends AccessibilityService {
             node.recycle();
         }
         pasteText(s);
+    }
+
+    private static int prevGrapheme(String s, int end) {
+        java.text.BreakIterator it =
+                java.text.BreakIterator.getCharacterInstance();
+        it.setText(s);
+        int prev = it.preceding(end);
+        return prev == java.text.BreakIterator.DONE ? Math.max(0, end - 1) : prev;
     }
 
     private void pasteText(String s) {
@@ -268,9 +283,13 @@ public class ControlAccessibilityService extends AccessibilityService {
                     if (selStart >= 0 && selEnd > selStart && selEnd <= existing.length()) {
                         next = existing.substring(0, selStart) + existing.substring(selEnd);
                     } else if (selStart > 0 && selStart <= existing.length()) {
-                        next = existing.substring(0, selStart - 1) + existing.substring(selStart);
+                        // Xóa trọn một ký tự hiển thị (dấu tổ hợp tiếng
+                        // Việt/emoji), không cắt nửa cặp surrogate/dấu.
+                        int from = prevGrapheme(existing, selStart);
+                        next = existing.substring(0, from) + existing.substring(selStart);
                     } else if (!existing.isEmpty()) {
-                        next = existing.substring(0, existing.length() - 1);
+                        int from = prevGrapheme(existing, existing.length());
+                        next = existing.substring(0, from);
                     }
                     if (next != null) {
                         Bundle args = new Bundle();

@@ -79,10 +79,7 @@ public class MainActivity extends Activity {
     private String lastQrKey = "";
     private String lastChatShown = "\u0000";
     private LinearLayout fixedBox;
-    private LinearLayout hostSection, viewerSection, pcGuideBox;
-    private TextView guideView;
-    private final Button[] modeBtns = new Button[4];
-    private int uiMode;
+    private LinearLayout hostSection, viewerSection;
     private String code, pass;
     private boolean fixedMode;
     private boolean suppressSwitchEvent;
@@ -94,7 +91,6 @@ public class MainActivity extends Activity {
     private static final String KEY_ASK_ACCEPT = "ask_accept";
     private static final String KEY_ADDRESS_BOOK = "address_book";
     private static final String KEY_WOL_MAC = "wol_mac";
-    private static final String KEY_UI_MODE = "ui_mode";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -195,11 +191,17 @@ public class MainActivity extends Activity {
         return p;
     }
 
-    // Mục phụ thu gọn: bấm tiêu đề mới hiện nội dung.
+    // Một nút "Thêm" duy nhất cho mỗi khối: bấm mới hiện phần phụ.
     private LinearLayout collapsible(LinearLayout root, String title) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setVisibility(View.GONE);
+        attachCollapsible(root, title, box);
+        return box;
+    }
+
+    private void attachCollapsible(LinearLayout root, String title,
+                                   LinearLayout box) {
         Button head = button(title + " ▾");
         head.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         head.setOnClickListener(v -> {
@@ -209,7 +211,6 @@ public class MainActivity extends Activity {
         });
         root.addView(head, lp(10));
         root.addView(box);
-        return box;
     }
 
     private void buildUi() {
@@ -242,46 +243,8 @@ public class MainActivity extends Activity {
         installUpdateBtn.setOnClickListener(v -> downloadAndInstall());
         root.addView(installUpdateBtn, lp(8));
 
-        // ---- Chọn chế độ điều khiển ----
-        uiMode = prefs().getInt(KEY_UI_MODE, 0);
-        String[] modeNames = {"Điện thoại → Điện thoại", "Máy tính → Máy tính",
-                "Máy tính → Điện thoại", "Điện thoại → Máy tính"};
-        for (int r = 0; r < 2; r++) {
-            LinearLayout modeRow = new LinearLayout(this);
-            modeRow.setOrientation(LinearLayout.HORIZONTAL);
-            for (int c = 0; c < 2; c++) {
-                final int m = r * 2 + c;
-                modeBtns[m] = button(modeNames[m]);
-                modeBtns[m].setOnClickListener(v -> applyMode(m));
-                LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(
-                        0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-                mp.setMargins(3, 3, 3, 3);
-                modeRow.addView(modeBtns[m], mp);
-            }
-            root.addView(modeRow, lp(r == 0 ? 12 : 0));
-        }
-        guideView = label("", 13, false);
-        root.addView(guideView, lp(8));
-
-        pcGuideBox = new LinearLayout(this);
-        pcGuideBox.setOrientation(LinearLayout.VERTICAL);
-        Button openWebBtn = button("Mở trang web điều khiển");
-        openWebBtn.setOnClickListener(v -> startActivity(new Intent(
-                Intent.ACTION_VIEW,
-                Uri.parse("https://" + HostService.SERVER_HOST + "/"))));
-        pcGuideBox.addView(openWebBtn, lp(6));
-        Button copyWinBtn = button("Sao chép link tải chương trình Windows");
-        copyWinBtn.setOnClickListener(v -> {
-            ClipboardManager cm = (ClipboardManager)
-                    getSystemService(Context.CLIPBOARD_SERVICE);
-            if (cm != null) {
-                cm.setPrimaryClip(ClipData.newPlainText("dkx",
-                        "https://" + HostService.SERVER_HOST + "/tai-windows"));
-                toast("Đã sao chép link tải Windows");
-            }
-        });
-        pcGuideBox.addView(copyWinBtn, lp(6));
-        root.addView(pcGuideBox);
+        root.addView(label("Hai việc duy nhất: cho máy khác điều khiển "
+                + "điện thoại này, hoặc điều khiển máy khác.", 13, false), lp(10));
 
         hostSection = new LinearLayout(this);
         hostSection.setOrientation(LinearLayout.VERTICAL);
@@ -291,7 +254,7 @@ public class MainActivity extends Activity {
         root.addView(viewerSection);
 
         // ---- Host section ----
-        hostSection.addView(label("A. Cho máy khác điều khiển máy này", 16, true), lp(18));
+        hostSection.addView(label("Cho máy khác điều khiển điện thoại này", 17, true), lp(18));
 
         codeView = label("", 38, true);
         codeView.setGravity(Gravity.CENTER);
@@ -307,7 +270,10 @@ public class MainActivity extends Activity {
         hostSection.addView(modeView, lp(8));
         refreshCodeViews();
 
-        LinearLayout qrBox = collapsible(hostSection, "Mã QR / link kết nối");
+        LinearLayout hostMore = new LinearLayout(this);
+        hostMore.setOrientation(LinearLayout.VERTICAL);
+        hostMore.setVisibility(View.GONE);
+        LinearLayout qrBox = hostMore;
         qrView = new ImageView(this);
         LinearLayout.LayoutParams qrP = new LinearLayout.LayoutParams(340, 340);
         qrP.topMargin = 16;
@@ -329,7 +295,8 @@ public class MainActivity extends Activity {
         qrBox.addView(copyLinkBtn, lp(6));
         refreshQr();
 
-        LinearLayout fixedSection = collapsible(hostSection, "Mã cố định & hỏi chấp nhận");
+        LinearLayout fixedSection = hostMore;
+        fixedSection.addView(label("Mã cố định & hỏi chấp nhận", 15, true), lp(12));
         fixedSwitch = new Switch(this);
         fixedSwitch.setText("Dùng mã cố định");
         fixedSwitch.setTextSize(15);
@@ -420,7 +387,7 @@ public class MainActivity extends Activity {
             regenerateCodes();
             refreshCodeViews();
         });
-        hostSection.addView(newCodeBtn, lp(10));
+        hostMore.addView(newCodeBtn, lp(10));
         refreshCodeViews();
 
         accessBtn = button("1. Bật quyền trợ năng (để máy kia chạm/vuốt được)");
@@ -441,7 +408,7 @@ public class MainActivity extends Activity {
         });
         hostSection.addView(stopBtn, lp(8));
 
-        LinearLayout hostMore = collapsible(hostSection, "Thêm: gửi file, link mời, chạy nền");
+        attachCollapsible(hostSection, "Thêm", hostMore);
         sendFileBtn = button("📁 Gửi file sang máy kia");
         sendFileBtn.setOnClickListener(v -> {
             if (!HostService.running || !HostService.peerOn) {
@@ -542,7 +509,7 @@ public class MainActivity extends Activity {
         hostSection.addView(hostChatBox);
 
         // ---- Viewer section ----
-        viewerSection.addView(label("B. Điều khiển máy khác", 16, true), lp(24));
+        viewerSection.addView(label("Điều khiển máy khác", 17, true), lp(24));
 
         codeInput = new EditText(this);
         codeInput.setHint("Mã 6 số hoặc dán link mời một lần");
@@ -583,7 +550,10 @@ public class MainActivity extends Activity {
         });
         viewerSection.addView(connectBtn, lp(10));
 
-        LinearLayout addrSection = collapsible(viewerSection, "Danh bạ thiết bị");
+        LinearLayout addrSection = new LinearLayout(this);
+        addrSection.setOrientation(LinearLayout.VERTICAL);
+        addrSection.addView(label("Danh bạ thiết bị", 15, true), lp(12));
+        viewerSection.addView(addrSection);
         addrNameInput = new EditText(this);
         addrNameInput.setHint("Tên máy, ví dụ: Máy tính ở nhà");
         addrNameInput.setTextSize(15);
@@ -596,8 +566,9 @@ public class MainActivity extends Activity {
         addrSection.addView(addressBox, lp(6));
         rebuildAddressBook();
 
-        // ---- Wake-on-LAN (v8) ----
-        LinearLayout wolSection = collapsible(viewerSection, "C. Đánh thức máy tính (Wake-on-LAN)");
+        // ---- Wake-on-LAN (v8) + link web/Windows: một nút Thêm duy nhất ----
+        LinearLayout wolSection = collapsible(viewerSection, "Thêm");
+        wolSection.addView(label("Đánh thức máy tính (Wake-on-LAN)", 15, true), lp(8));
         wolSection.addView(label("Cùng mạng LAN, máy tính đã bật Wake-on-LAN.",
                 12, false), lp(4));
         wolMacInput = new EditText(this);
@@ -610,44 +581,24 @@ public class MainActivity extends Activity {
         wolSection.addView(wolBtn, lp(8));
         wolStatus = label("", 14, false);
         wolSection.addView(wolStatus, lp(6));
+        Button openWebBtn = button("Mở trang web điều khiển");
+        openWebBtn.setOnClickListener(v -> startActivity(new Intent(
+                Intent.ACTION_VIEW,
+                Uri.parse("https://" + HostService.SERVER_HOST + "/"))));
+        wolSection.addView(openWebBtn, lp(8));
+        Button copyWinBtn = button("Sao chép link tải chương trình Windows");
+        copyWinBtn.setOnClickListener(v -> {
+            ClipboardManager cm = (ClipboardManager)
+                    getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("dkx",
+                        "https://" + HostService.SERVER_HOST + "/tai-windows"));
+                toast("Đã sao chép link tải Windows");
+            }
+        });
+        wolSection.addView(copyWinBtn, lp(6));
 
-        applyMode(uiMode);
         setContentView(scroll);
-    }
-
-    // 0 ĐT→ĐT, 1 MT→MT, 2 MT→ĐT, 3 ĐT→MT. Chỉ hiện phần liên quan.
-    private void applyMode(int mode) {
-        uiMode = mode;
-        prefs().edit().putInt(KEY_UI_MODE, mode).apply();
-        for (int i = 0; i < 4; i++) {
-            if (modeBtns[i] == null) continue;
-            boolean sel = i == mode;
-            modeBtns[i].setTypeface(sel ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-            modeBtns[i].setBackgroundColor(sel
-                    ? Color.rgb(191, 219, 254) : Color.rgb(229, 231, 235));
-            modeBtns[i].setTextColor(Color.rgb(17, 24, 39));
-        }
-        if (hostSection != null) {
-            hostSection.setVisibility(mode == 2 ? View.VISIBLE : View.GONE);
-        }
-        if (viewerSection != null) {
-            viewerSection.setVisibility(
-                    mode == 0 || mode == 3 ? View.VISIBLE : View.GONE);
-        }
-        if (pcGuideBox != null) {
-            pcGuideBox.setVisibility(mode == 1 ? View.VISIBLE : View.GONE);
-        }
-        if (guideView != null) {
-            guideView.setText(mode == 0
-                    ? "Điện thoại kia mở app, bấm Bắt đầu chia sẻ, đọc mã cho bạn nhập ở dưới."
-                    : mode == 1
-                    ? "Trên máy tính bị điều khiển: chạy chương trình Windows để lấy mã. "
-                            + "Trên máy tính điều khiển: mở trang web dưới đây, nhập mã là điều khiển ngay."
-                    : mode == 2
-                    ? "Bấm Bắt đầu chia sẻ ở dưới, rồi trên máy tính mở trang web "
-                            + "dieu-khien-xa.nguyenhailinh140101.workers.dev nhập mã này."
-                    : "Máy tính chạy chương trình Windows để lấy mã, nhập mã ở dưới.");
-        }
     }
 
     private void refreshCodeViews() {

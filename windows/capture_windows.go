@@ -18,6 +18,7 @@ var (
 	procReleaseDC           = user32.NewProc("ReleaseDC")
 	procGetSystemMetrics    = user32.NewProc("GetSystemMetrics")
 	procSetProcessDPIAware  = user32.NewProc("SetProcessDPIAware")
+	procSetDpiAwarenessCtx  = user32.NewProc("SetProcessDpiAwarenessContext")
 	procSetConsoleOutputCP  = kernel32.NewProc("SetConsoleOutputCP")
 	procCreateCompatibleDC  = gdi32.NewProc("CreateCompatibleDC")
 	procCreateCompatibleBmp = gdi32.NewProc("CreateCompatibleBitmap")
@@ -54,8 +55,11 @@ type bitmapInfoHeader struct {
 func initPlatform() {
 	// Console hiển thị đúng tiếng Việt UTF-8.
 	procSetConsoleOutputCP.Call(65001)
-	// Nhận kích thước pixel thật, tránh bị Windows co giãn theo DPI.
-	procSetProcessDPIAware.Call()
+	// Nhận kích thước pixel thật từng màn hình (DPI khác nhau giữa các
+	// màn hình), tránh lệch tọa độ chuột; máy cũ không có hàm thì lùi lại.
+	if r, _, _ := procSetDpiAwarenessCtx.Call(^uintptr(3)); r == 0 { // PER_MONITOR_AWARE_V2 = -4
+		procSetProcessDPIAware.Call()
+	}
 }
 
 func primaryScreenSize() (int, int) {

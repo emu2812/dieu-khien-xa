@@ -150,3 +150,25 @@ thì ký bằng khóa cố định để cài đè bản cũ; không có secret 
 ## Giao diện gọn + chọn chế độ (9.1)
 - Đầu màn hình chính có 4 nút chế độ: Điện thoại → Điện thoại, Máy tính → Máy tính, Máy tính → Điện thoại, Điện thoại → Máy tính. Chọn chế độ nào chỉ hiện phần liên quan kèm hướng dẫn ngắn; app nhớ chế độ đã chọn.
 - Phần phụ (QR/link, mã cố định & hỏi chấp nhận, gửi file/link mời/lịch sử/chạy nền, danh bạ, Wake-on-LAN) thu vào mục bấm mới mở. Màn hình điều khiển: hàng nút chính hiện ngay, phần còn lại sau nút "Thêm".
+
+## Năm mục thực tế (9.2, versionCode 12)
+- **Giao diện đơn giản**: bỏ bộ chọn 4 chế độ. Màn hình chính chỉ còn
+  hai khối "Cho máy khác điều khiển điện thoại này" (mã + mật khẩu +
+  Bắt đầu) và "Điều khiển máy khác" (nhập mã + Kết nối + danh bạ hiện
+  sẵn); mọi phần phụ của mỗi khối nằm sau một nút "Thêm" duy nhất.
+- **Chất lượng tự động**: phía điều khiển đo độ trễ (EMA từ ping2/pong2)
+  và tốc độ khung hình nhận, tự gửi `quality` smooth/auto/sharp theo
+  mạng, chống dao động bằng ngưỡng hai chiều + 2 lần đo liên tiếp +
+  nghỉ 9 giây sau mỗi lần đổi; màn hình tĩnh không bị hạ chất lượng oan.
+  Nút Chất lượng trong "Thêm" xoay Tự động → Mượt (tay) → Rõ nét (tay).
+- **Kết nối lại tức thì**: cả host lẫn viewer bắt đầu nối lại sau
+  0,5 giây (trước 2 giây), giữ nguyên mã/mật khẩu/phiên, không hỏi lại.
+- **Tọa độ/gõ chữ**: chạm vào viền đen ngoài hình không còn thành chạm
+  mép máy kia; tỉ lệ khung hình thật quyết định tọa độ khi xoay/đổi
+  màn hình; kẹp thu phóng theo đúng hình đang hiện; ngưỡng vuốt theo dp;
+  xóa lùi xóa trọn ký tự có dấu tổ hợp; gõ chữ không nối vào chữ gợi ý
+  của ô trống, giữ nguyên dấu tiếng Việt.
+- **Chạy nền tiết kiệm pin**: host chưa có người điều khiển chỉ giữ
+  wakelock từng đợt 60 giây (có người thì giữ suốt phiên); màn hình
+  tĩnh bỏ qua nén/gửi khung trùng, chỉ gửi nhịp sống mỗi 4 giây;
+  viewer giữ wakelock có hạn 15 phút và gia hạn theo trạng thái.

@@ -63,15 +63,6 @@ const PAGE = `<!DOCTYPE html>
   <div class="sub">Điều khiển trực tiếp điện thoại Android và máy tính Windows ngay trên trang web này, không cần cài thêm gì ở phía điều khiển</div>
 </header>
 <main>
-  <div class="card" id="modeCard">
-    <div class="btns" style="margin-top:0">
-      <button data-mode="phone-phone">📱→📱 Điện thoại điều khiển điện thoại</button>
-      <button data-mode="pc-pc">💻→💻 Máy tính điều khiển máy tính</button>
-      <button data-mode="pc-phone">💻→📱 Máy tính điều khiển điện thoại</button>
-      <button data-mode="phone-pc">📱→💻 Điện thoại điều khiển máy tính</button>
-    </div>
-    <div class="hint" id="modeHint" style="margin-top:6px"></div>
-  </div>
   <div class="card">
     <div class="row">
       <div><label for="code">Mã kết nối (6 số)</label>
@@ -213,7 +204,7 @@ const PAGE = `<!DOCTYPE html>
 (function () {
   var $ = function (id) { return document.getElementById(id); };
   var ws = null, connected = false, manualClose = false, reconnectTimer = null;
-  var reconnectDelay = 1000, pingTimer = null, lastUrl = null, frames = 0, fpsTimer = null;
+  var reconnectDelay = 500, pingTimer = null, lastUrl = null, frames = 0, fpsTimer = null;
   var peerName = "", peerKind = "", peerScreens = 1, curScreen = 0;
   var roleControl = true, viewersCount = 0;
   var inviteMode = false, inviteToken = null, invitePassMem = null, inviteDead = false;
@@ -264,7 +255,7 @@ const PAGE = `<!DOCTYPE html>
     ws = new WebSocket(url);
     ws.binaryType = "arraybuffer";
     ws.onopen = function () {
-      connected = true; reconnectDelay = 1000;
+      connected = true; reconnectDelay = 500;
       $("btnConnect").disabled = true; $("btnDisconnect").disabled = false;
       setStatus("Đã vào phòng, đang chờ máy kia gửi hình…", "wait");
       if (audioOn && roleControl) send({ t: "audio", on: true });
@@ -881,7 +872,10 @@ const PAGE = `<!DOCTYPE html>
           setStatus("Đã nhận clipboard từ máy kia, dán được ngay.", "ok");
         }).catch(function () {});
     } else if (m.t === "pong2" && m.ts) {
-      $("latency").textContent = "Độ trễ: " + Math.max(0, Date.now() - m.ts) + " ms";
+      var lat = Math.max(0, Date.now() - m.ts);
+      $("latency").textContent = "Độ trễ: " + lat + " ms";
+      var q = lat > 350 ? "smooth" : lat < 120 ? "sharp" : "auto";
+      if (window.__dkxAutoQ !== q) { window.__dkxAutoQ = q; send({ t: "quality", q: q }); }
     } else if (m.t === "chat" && m.s) {
       chatLine("Máy kia", m.s);
     } else if (m.t === "wait-accept") {
@@ -1120,30 +1114,6 @@ const PAGE = `<!DOCTYPE html>
   };
   $("btnBrowse").addEventListener("click", function () { lsRequest(""); });
 
-  // ---- Chọn chế độ điều khiển ----
-  var MODES = {
-    "phone-phone": "Điện thoại kia cài app Điều Khiển Xa, mở chế độ chờ lấy mã. Điện thoại này nhập mã ở dưới để điều khiển, hoặc dùng app bấm mục điều khiển.",
-    "pc-pc": "Máy tính kia chạy chương trình Điều Khiển Xa cho Windows (hoặc chia sẻ màn hình ở mục dưới). Máy tính này nhập mã ở dưới, di chuột và gõ phím trực tiếp.",
-    "pc-phone": "Điện thoại kia cài app, bấm Bắt đầu chia sẻ màn hình và bật trợ năng, lấy mã nhập vào đây. Chạm, vuốt, gõ chữ từ máy tính này.",
-    "phone-pc": "Máy tính kia chạy chương trình Windows, lấy mã nhập vào đây trên điện thoại. Chạm để bấm, kéo để vuốt, nút chuột phải và cuộn ở dưới."
-  };
-  function setMode(mode) {
-    if (!MODES[mode]) mode = "pc-phone";
-    try { localStorage.setItem("dkx_mode", mode); } catch (e) {}
-    $("modeHint").textContent = MODES[mode];
-    document.querySelectorAll("[data-mode]").forEach(function (b) {
-      var on = b.getAttribute("data-mode") === mode;
-      b.style.background = on ? "#2563eb" : "";
-      b.style.borderColor = on ? "#2563eb" : "";
-      b.style.fontWeight = on ? "700" : "";
-    });
-    var hostCard = $("hostCard");
-    if (hostCard) hostCard.style.display = (mode === "pc-pc") ? "" : "none";
-  }
-  document.querySelectorAll("[data-mode]").forEach(function (b) {
-    b.addEventListener("click", function () { setMode(b.getAttribute("data-mode")); });
-  });
-  setMode((function () { try { return localStorage.getItem("dkx_mode"); } catch (e) { return null; } })());
   fetch("/api/version").then(function(r){return r.json();}).then(function(v){
     $("versionInfo").textContent = "Phiên bản mới nhất (đồng bộ tự động): Android " + v.android.versionName + " · Windows " + v.windows.version + ". Trong mỗi app đều có nút/lệnh cập nhật lên bản này.";
   }).catch(function(){ $("versionInfo").textContent = ""; });

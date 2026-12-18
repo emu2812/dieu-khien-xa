@@ -33,7 +33,10 @@ public class ViewerService extends Service {
     public static void updateStatus(String text) {
         lastText = text == null ? "" : text;
         ViewerService s = instance;
-        if (s != null) s.showNotification();
+        if (s != null) {
+            s.acquireWakeLock();
+            s.showNotification();
+        }
     }
 
     @Override
@@ -101,11 +104,16 @@ public class ViewerService extends Service {
 
     private void acquireWakeLock() {
         try {
-            if (wakeLock != null && wakeLock.isHeld()) return;
+            if (wakeLock != null && wakeLock.isHeld()) {
+                wakeLock.acquire(15 * 60_000);
+                return;
+            }
             PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "dkx:viewer");
             wakeLock.setReferenceCounted(false);
-            wakeLock.acquire();
+            // Có hạn 15 phút, gia hạn khi có cập nhật trạng thái: phiên
+            // nền giữ được kết nối mà không giữ CPU vô hạn nếu app kẹt.
+            wakeLock.acquire(15 * 60_000);
         } catch (Exception ignored) { }
     }
 

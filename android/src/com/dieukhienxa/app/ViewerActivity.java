@@ -126,7 +126,18 @@ public class ViewerActivity extends Activity {
     private boolean browseAtRoot = true;
     private final List<String> browseNames = new ArrayList<>();
     private final List<Boolean> browseDirs = new ArrayList<>();
-    private int qualityIdx = 1; // 0 smooth, 1 auto, 2 sharp
+    private int qualityIdx = 1; // 0 smooth, 1 auto, 2 sharp (mức đang áp dụng)
+    // Chất lượng tự động (9.2): đo độ trễ EMA + fps khung nhận, đổi mức
+    // có chống dao động. qualityManual=false là tự động (mặc định).
+    private boolean qualityManual;
+    private volatile long framesReceived;
+    private long qualityEvalAt;
+    private long qualityEvalFrames;
+    private long qualityCooldownUntil;
+    private double latencyEmaMs = -1;
+    private int qualityCandidate = -1;
+    private int qualityCandidateStreak;
+    private double lastFps;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final Runnable pingLoop = new Runnable() {
         @Override public void run() {
@@ -392,7 +403,7 @@ public class ViewerActivity extends Activity {
             return;
         }
         wsThread = new Thread(() -> {
-            int backoff = 2000;
+            int backoff = 500;
             while (!stopping) {
                 // v9: vào bằng link mời thì gửi invite=<token>, không
                 // cần pass; máy chủ trả invite-ok để suy khóa mã hóa.
@@ -424,7 +435,7 @@ public class ViewerActivity extends Activity {
                 ws.setSendEncryptionEnabled(control);
                 try {
                     ws.connect();
-                    backoff = 2000;
+                    backoff = 500;
                 } catch (Exception e) {
                     if (!stopping) {
                         setStatus(invite != null
@@ -446,7 +457,7 @@ public class ViewerActivity extends Activity {
                     break;
                 }
                 try { Thread.sleep(backoff); } catch (InterruptedException e) { break; }
-                backoff = Math.min(15000, backoff * 2);
+                backoff = Math.min(15000, Math.max(1000, backoff * 2));
             }
         }, "dkx-viewer-ws");
         wsThread.setDaemon(true);
@@ -502,6 +513,7 @@ public class ViewerActivity extends Activity {
                 if (!peerOn) {
                     if (ws != null) ws.resetEncryption();
                     encOnSent = false;
+                    resetQualityMeasurement();
                     stopAudioPlayback();
                     stopMic();
                     if (fileTransfer != null) fileTransfer.cancelAll();
@@ -541,6 +553,7 @@ public class ViewerActivity extends Activity {
                         if (!roleKnown && control) maybeSendEncOn();
                     }, 1500);
                 }
+                if (control && !qualityManual) applyQuality(1, true);
                 remoteScreens = Math.max(1, (int) Json.num(json, "screens", 1));
                 if (currentScreen >= remoteScreens) currentScreen = 0;
                 ui.post(this::updateScreenBtn);
@@ -563,8 +576,15 @@ public class ViewerActivity extends Activity {
             case "pong2": {
                 long ts = (long) Json.num(json, "ts", 0);
                 if (ts > 0) {
-                    long ms = System.currentTimeMillis() - ts;
-                    ui.post(() -> latencyView.setText("Độ trễ: " + ms + " ms"));
+                    long ms = Math.max(0, System.currentTimeMillis() - ts);
+                    latencyEmaMs = latencyEmaMs < 0 ? ms
+                            : latencyEmaMs * 0.65 + ms * 0.35;
+                    evaluateAutoQuality();
+                    final long shownMs = Math.round(latencyEmaMs);
+                    final double shownFps = lastFps;
+                    ui.post(() -> latencyView.setText("Độ trễ: " + shownMs
+                            + " ms • " + String.format(Locale.US, "%.0f", shownFps)
+                            + " hình/s"));
                 }
                 break;
             }
@@ -745,13 +765,13 @@ public class ViewerActivity extends Activity {
     private void handleBinary(byte[] data) {
         if (data.length == 0) return;
         switch (data[0]) {
-            case 0x01: showFrame(data, 1); break;
+            case 0x01: framesReceived++; showFrame(data, 1); break;
             case 0x02: if (fileTransfer != null) fileTransfer.handleChunk(data); break;
             case 0x03: queueAudio(data); break;
             case 0x04: queueMicAudio(data); break;
             default:
                 // Legacy v1 frame without type byte (raw JPEG starts 0xFF).
-                if ((data[0] & 0xFF) == 0xFF) showFrame(data, 0);
+                if ((data[0] & 0xFF) == 0xFF) { framesReceived++; showFrame(data, 0); }
                 break;
         }
     }
@@ -763,7 +783,10 @@ public class ViewerActivity extends Activity {
             decoding.set(false);
             return;
         }
-        if (remoteW == 0) { remoteW = bmp.getWidth(); remoteH = bmp.getHeight(); }
+        // Tỉ lệ khung thật quyết định tọa độ (xoay máy kia/đổi màn hình
+        // làm info cũ lệch tỉ lệ); kích thước đã co theo chất lượng vẫn
+        // giữ nguyên tỉ lệ màn hình gốc.
+        remoteW = bmp.getWidth(); remoteH = bmp.getHeight();
         lastFrame = bmp; // khung mới nhất để in (v9)
         ui.post(() -> {
             screen.setImageBitmap(bmp);
@@ -938,20 +961,27 @@ public class ViewerActivity extends Activity {
         if (n != null) send(pt("down", n[0], n[1]));
     }
 
+    /** Hình chữ nhật hình máy kia đang hiện trong ImageView (FIT_CENTER). */
+    private float[] displayedRect() {
+        int vw = screen.getWidth(), vh = screen.getHeight();
+        if (vw == 0 || vh == 0 || remoteW == 0 || remoteH == 0) return null;
+        float scale = Math.min((float) vw / remoteW, (float) vh / remoteH);
+        float dispW = remoteW * scale, dispH = remoteH * scale;
+        return new float[]{(vw - dispW) / 2f, (vh - dispH) / 2f, dispW, dispH};
+    }
+
     /** Map a touch point in the ImageView to normalized 0..1 remote coords. */
     private float[] normalize(float vx, float vy) {
         // Đảo biến đổi thu phóng (pivot 0,0): điểm chạm -> tọa độ gốc.
         vx = (vx - zoomTx) / zoomScale;
         vy = (vy - zoomTy) / zoomScale;
-        int vw = screen.getWidth(), vh = screen.getHeight();
-        if (vw == 0 || vh == 0 || remoteW == 0 || remoteH == 0) return null;
-        float scale = Math.min((float) vw / remoteW, (float) vh / remoteH);
-        float dispW = remoteW * scale, dispH = remoteH * scale;
-        float offX = (vw - dispW) / 2f, offY = (vh - dispH) / 2f;
-        float nx = (vx - offX) / dispW;
-        float ny = (vy - offY) / dispH;
-        nx = Math.max(0f, Math.min(1f, nx));
-        ny = Math.max(0f, Math.min(1f, ny));
+        float[] r = displayedRect();
+        if (r == null) return null;
+        float nx = (vx - r[0]) / r[2];
+        float ny = (vy - r[1]) / r[3];
+        // Chạm vào viền đen ngoài hình không phải chạm mép màn hình máy
+        // kia: bỏ qua thay vì kẹp về mép (trước đây dễ bấm nhầm mép).
+        if (nx < 0f || nx > 1f || ny < 0f || ny > 1f) return null;
         return new float[]{nx, ny};
     }
 
@@ -994,7 +1024,8 @@ public class ViewerActivity extends Activity {
                     return true;
                 }
                 float dx = e.getX() - downX, dy = e.getY() - downY;
-                if (Math.hypot(dx, dy) > 24) {
+                float slop = 10f * getResources().getDisplayMetrics().density;
+                if (Math.hypot(dx, dy) > slop) {
                     movedFar = true;
                     ui.removeCallbacks(holdChecker);
                     if (zoomScale > 1.01f && !holdMode) {
@@ -1078,8 +1109,24 @@ public class ViewerActivity extends Activity {
             zoomTx = 0f;
             zoomTy = 0f;
         } else {
-            zoomTx = Math.max(vw * (1f - zoomScale), Math.min(0f, zoomTx));
-            zoomTy = Math.max(vh * (1f - zoomScale), Math.min(0f, zoomTy));
+            float[] r = displayedRect();
+            if (r == null) {
+                zoomTx = Math.max(vw * (1f - zoomScale), Math.min(0f, zoomTx));
+                zoomTy = Math.max(vh * (1f - zoomScale), Math.min(0f, zoomTy));
+            } else {
+                // Kẹp theo đúng hình đang hiện (kể cả viền đen FIT_CENTER)
+                // để kéo tới được mọi mép hình, không kẹt/lệch khi tỉ lệ
+                // màn hình hai máy khác nhau hoặc vừa xoay.
+                float scaledW = r[2] * zoomScale, scaledH = r[3] * zoomScale;
+                zoomTx = scaledW <= vw
+                        ? (vw - scaledW) / 2f - r[0] * zoomScale
+                        : Math.max(vw - (r[0] + r[2]) * zoomScale,
+                                Math.min(-r[0] * zoomScale, zoomTx));
+                zoomTy = scaledH <= vh
+                        ? (vh - scaledH) / 2f - r[1] * zoomScale
+                        : Math.max(vh - (r[1] + r[3]) * zoomScale,
+                                Math.min(-r[1] * zoomScale, zoomTy));
+            }
         }
         screen.setPivotX(0f);
         screen.setPivotY(0f);
@@ -1229,11 +1276,91 @@ public class ViewerActivity extends Activity {
     // ---------- đợt 1 (v6): chất lượng, hệ thống, chat ----------
 
     private void cycleQuality() {
-        qualityIdx = (qualityIdx + 1) % 3;
-        String q = qualityIdx == 0 ? "smooth" : qualityIdx == 2 ? "sharp" : "auto";
-        String label = qualityIdx == 0 ? "Mượt" : qualityIdx == 2 ? "Rõ nét" : "Tự động";
-        qualityBtn.setText("Chất lượng: " + label);
-        send("{\"t\":\"quality\",\"q\":\"" + q + "\"}");
+        // Tự động -> Mượt (tay) -> Rõ nét (tay) -> Tự động...
+        if (!qualityManual) {
+            qualityManual = true;
+            applyQuality(0, true);
+        } else if (qualityIdx == 0) {
+            applyQuality(2, true);
+        } else {
+            qualityManual = false;
+            resetQualityMeasurement();
+            applyQuality(1, true);
+        }
+    }
+
+    private void resetQualityMeasurement() {
+        qualityEvalAt = System.currentTimeMillis();
+        qualityEvalFrames = framesReceived;
+        qualityCooldownUntil = 0;
+        latencyEmaMs = -1;
+        qualityCandidate = -1;
+        qualityCandidateStreak = 0;
+        lastFps = 0;
+    }
+
+    private void applyQuality(int idx, boolean force) {
+        if (!force && idx == qualityIdx) return;
+        qualityIdx = idx;
+        String q = idx == 0 ? "smooth" : idx == 2 ? "sharp" : "auto";
+        String label = idx == 0 ? "Mượt" : idx == 2 ? "Rõ nét" : "Cân bằng";
+        if (control && peerOn) {
+            send("{\"t\":\"quality\",\"q\":\"" + q + "\"}");
+        }
+        ui.post(() -> qualityBtn.setText(qualityManual
+                ? "Chất lượng: " + label + " (tay)"
+                : "Chất lượng: Tự động (" + label + ")"));
+    }
+
+    /**
+     * Tự chọn chất lượng theo độ trễ EMA + fps khung nhận, chống dao
+     * động bằng ngưỡng trễ hai chiều, cần 2 lần đo liên tiếp cùng hướng
+     * và nghỉ 9 giây sau mỗi lần đổi. Màn hình tĩnh fps thấp nhưng độ
+     * trễ thấp thì không hạ chất lượng oan.
+     */
+    private void evaluateAutoQuality() {
+        if (qualityManual || !control || !peerOn || latencyEmaMs < 0) return;
+        long now = System.currentTimeMillis();
+        if (qualityEvalAt == 0) {
+            qualityEvalAt = now;
+            qualityEvalFrames = framesReceived;
+            return;
+        }
+        double elapsedSec = (now - qualityEvalAt) / 1000.0;
+        if (elapsedSec < 2.5) return;
+        lastFps = Math.max(0, framesReceived - qualityEvalFrames) / elapsedSec;
+        qualityEvalAt = now;
+        qualityEvalFrames = framesReceived;
+        int desired;
+        if (latencyEmaMs > 350 || (latencyEmaMs > 220 && lastFps < 5)) {
+            desired = 0; // trễ cao: ưu tiên mượt
+        } else if (latencyEmaMs < 120
+                && (lastFps >= 9 || qualityIdx == 2 && lastFps >= 6
+                        || lastFps < 2)) {
+            desired = 2; // mạng tốt (hoặc màn hình tĩnh): rõ nét
+        } else if (qualityIdx == 0 && latencyEmaMs > 180) {
+            desired = 0; // chưa đủ tốt để rời Mượt
+        } else if (qualityIdx == 2 && latencyEmaMs < 200) {
+            desired = 2; // chưa đủ xấu để rời Rõ nét
+        } else {
+            desired = 1;
+        }
+        if (desired == qualityIdx || now < qualityCooldownUntil) {
+            qualityCandidate = -1;
+            qualityCandidateStreak = 0;
+            return;
+        }
+        if (desired == qualityCandidate) qualityCandidateStreak++;
+        else {
+            qualityCandidate = desired;
+            qualityCandidateStreak = 1;
+        }
+        if (qualityCandidateStreak >= 2) {
+            qualityCandidate = -1;
+            qualityCandidateStreak = 0;
+            qualityCooldownUntil = now + 9000;
+            applyQuality(desired, false);
+        }
     }
 
     private void confirmSys(String action, String question) {

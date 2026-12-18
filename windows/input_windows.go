@@ -23,10 +23,12 @@ const (
 	mouseMiddleDown = 0x0020
 	mouseMiddleUp   = 0x0040
 	mouseWheel      = 0x0800
+	mouseHWheel     = 0x1000
 	mouseAbsolute   = 0x8000
 	mouseVirtualDesk = 0x4000 // tọa độ tuyệt đối trên toàn bộ vùng ảo mọi màn hình
 
 	keyUpFlag    = 0x0002
+	keyExtended  = 0x0001
 	keyUnicode   = 0x0004
 	wheelDelta   = 120
 )
@@ -159,6 +161,10 @@ func doButton(b string) {
 		sendMouse(0, 0, wheelDelta, mouseWheel)
 	case "scrolldown":
 		sendMouse(0, 0, 0xFFFFFF88, mouseWheel) // -120
+	case "scrollleft":
+		sendMouse(0, 0, 0xFFFFFF88, mouseHWheel)
+	case "scrollright":
+		sendMouse(0, 0, wheelDelta, mouseHWheel)
 	case "back": // nút Back của điện thoại -> Back trình duyệt trên PC
 		pressVK(0xA6) // VK_BROWSER_BACK
 	case "home": // -> phím Windows
@@ -177,10 +183,21 @@ var vkMap = map[string]uint16{
 	"Space": 0x20,
 }
 
+// Phím cần cờ EXTENDEDKEY, nếu không Windows hiểu thành phím numpad.
+var extendedVK = map[uint16]bool{
+	0x25: true, 0x26: true, 0x27: true, 0x28: true, // mũi tên
+	0x2E: true, 0x24: true, 0x23: true, 0x21: true, 0x22: true, // Del Home End PgUp PgDn
+	0xA6: true, 0x5B: true,
+}
+
 func pressVK(vk uint16) {
-	sendKey(vk, 0, 0)
+	var ext uint32
+	if extendedVK[vk] {
+		ext = keyExtended
+	}
+	sendKey(vk, 0, ext)
 	time.Sleep(30 * time.Millisecond)
-	sendKey(vk, 0, keyUpFlag)
+	sendKey(vk, 0, ext|keyUpFlag)
 }
 
 func comboVK(mod, vk uint16) {
@@ -216,8 +233,13 @@ func doKey(k string) {
 		pressVK(0x5B)
 		return
 	}
-	if strings.HasPrefix(k, "ctrl+") && len(k) == 6 {
-		comboVK(0x11, uint16(strings.ToUpper(k[5:])[0]))
+	lower := strings.ToLower(k)
+	if strings.HasPrefix(lower, "ctrl+") && len(lower) == 6 {
+		comboVK(0x11, uint16(strings.ToUpper(lower[5:])[0]))
+		return
+	}
+	if strings.HasPrefix(lower, "alt+") && len(lower) == 5 {
+		comboVK(0x12, uint16(strings.ToUpper(lower[4:])[0]))
 		return
 	}
 	if vk, ok := vkMap[k]; ok {
