@@ -17,7 +17,9 @@ import android.hardware.display.VirtualDisplay;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioPlaybackCaptureConfiguration;
+import android.media.AudioManager;
 import android.media.AudioRecord;
+import android.media.AudioTrack;
 import android.media.Image;
 import android.media.ImageReader;
 import android.media.projection.MediaProjection;
@@ -36,6 +38,8 @@ import android.view.WindowManager;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
 
 /**
  * Host mode: captures the screen (MediaProjection + VirtualDisplay +
@@ -90,6 +94,13 @@ public class HostService extends Service {
         else fileStatus = "Chưa chia sẻ màn hình — không gửi được file";
     }
 
+    /** Called from MainActivity (SAF tree picker) while hosting. */
+    public static void sendFolder(Uri treeUri) {
+        HostService h = instance;
+        if (h != null && h.fileTransfer != null) h.fileTransfer.sendFolder(treeUri);
+        else fileStatus = "Chưa chia sẻ màn hình — không gửi được thư mục";
+    }
+
     private MediaProjection projection;
     private VirtualDisplay virtualDisplay;
     private ImageReader imageReader;
@@ -112,6 +123,11 @@ public class HostService extends Service {
     private AudioRecord audioRecord;
     private Thread audioThread;
     private volatile boolean audioOn;
+    // Đợt 2 (v7): phát tiếng micro máy kia gửi sang (0x04) ra loa.
+    private AudioTrack micTrack;
+    private Thread micThread;
+    private volatile boolean micPlaying;
+    private final BlockingQueue<byte[]> micQueue = new ArrayBlockingQueue<>(12);
 
     private int screenW, screenH, densityDpi;
     private volatile boolean stopping;
@@ -351,8 +367,11 @@ public class HostService extends Service {
                     }
                     @Override public void onText(String text) { handleCommand(text); }
                     @Override public void onBinary(byte[] data) {
-                        if (peerApproved && data.length > 0 && data[0] == 0x02 && fileTransfer != null) {
+                        if (!peerApproved || data.length == 0) return;
+                        if (data[0] == 0x02 && fileTransfer != null) {
                             fileTransfer.handleChunk(data);
+                        } else if (data[0] == 0x04) {
+                            queueMicAudio(data);
                         }
                     }
                     @Override public void onClosed(String reason) {
@@ -360,6 +379,7 @@ public class HostService extends Service {
                         peerApproved = false;
                         pendingAccept = false;
                         stopAudio();
+                        stopMicPlayback();
                         if (fileTransfer != null) fileTransfer.cancelAll();
                         if (!stopping) status = reason + " — đang kết nối lại…";
                     }
@@ -388,7 +408,8 @@ public class HostService extends Service {
     private void sendInfo() {
         sendJson("{\"t\":\"info\",\"w\":" + screenW + ",\"h\":" + screenH
                 + ",\"name\":\"" + Json.esc(Build.MODEL)
-                + "\",\"kind\":\"phone\",\"audio\":" + audioCapable() + "}");
+                + "\",\"kind\":\"phone\",\"audio\":" + audioCapable()
+                + ",\"screens\":1}");
     }
 
     private boolean askAcceptEnabled() {
@@ -452,6 +473,7 @@ public class HostService extends Service {
                     }
                     status = "Đang chờ máy khác kết nối (mã " + code + ")";
                     stopAudio();
+                    stopMicPlayback();
                     if (fileTransfer != null) fileTransfer.cancelAll();
                 }
                 refreshNotification();
@@ -460,6 +482,21 @@ public class HostService extends Service {
                 if (!peerApproved) break;
                 if (Json.bool(json, "on")) startAudio();
                 else stopAudio();
+                break;
+            case "mic":
+                if (!peerApproved) break;
+                if (Json.bool(json, "on")) {
+                    status = "Máy kia đang bật micro nói sang điện thoại này";
+                    mainHandler.post(() -> Toast.makeText(this,
+                            "🎤 Máy kia đang nói sang điện thoại này",
+                            Toast.LENGTH_LONG).show());
+                } else {
+                    status = "Máy khác đang điều khiển điện thoại này";
+                    stopMicPlayback();
+                }
+                break;
+            case "screen":
+                // Điện thoại chỉ một màn hình, bỏ qua yêu cầu chọn màn hình.
                 break;
             case "clip": {
                 if (!peerApproved) break;
@@ -547,6 +584,7 @@ public class HostService extends Service {
             case "file-end":
             case "file-cancel":
             case "file-done":
+            case "file-have":
                 if (peerApproved && fileTransfer != null) fileTransfer.handleText(json);
                 break;
             case "err": {
@@ -686,6 +724,70 @@ public class HostService extends Service {
         }
     }
 
+    private void queueMicAudio(byte[] data) {
+        if (data.length < 2) return;
+        startMicPlayback();
+        byte[] pcm = new byte[data.length - 1];
+        System.arraycopy(data, 1, pcm, 0, pcm.length);
+        if (!micQueue.offer(pcm)) {
+            micQueue.poll();
+            micQueue.offer(pcm);
+        }
+    }
+
+    private synchronized void startMicPlayback() {
+        if (micPlaying) return;
+        try {
+            int minBuf = AudioTrack.getMinBufferSize(16000,
+                    AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
+            micTrack = new AudioTrack(
+                    new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build(),
+                    new AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(16000)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build(),
+                    Math.max(minBuf, 16000),
+                    AudioTrack.MODE_STREAM,
+                    AudioManager.AUDIO_SESSION_ID_GENERATE);
+            micQueue.clear();
+            micTrack.play();
+            micPlaying = true;
+            micThread = new Thread(() -> {
+                while (micPlaying && !stopping) {
+                    try {
+                        byte[] chunk = micQueue.take();
+                        AudioTrack t = micTrack;
+                        if (t != null) t.write(chunk, 0, chunk.length);
+                    } catch (InterruptedException e) {
+                        break;
+                    } catch (Exception ignored) { }
+                }
+            }, "dkx-host-mic");
+            micThread.setDaemon(true);
+            micThread.start();
+        } catch (Exception e) {
+            micPlaying = false;
+        }
+    }
+
+    private synchronized void stopMicPlayback() {
+        micPlaying = false;
+        if (micThread != null) {
+            micThread.interrupt();
+            micThread = null;
+        }
+        if (micTrack != null) {
+            try { micTrack.stop(); } catch (Exception ignored) { }
+            try { micTrack.release(); } catch (Exception ignored) { }
+            micTrack = null;
+        }
+        micQueue.clear();
+    }
+
     @Override
     public void onDestroy() {
         stopping = true;
@@ -697,6 +799,7 @@ public class HostService extends Service {
         ControlAccessibilityService svc = ControlAccessibilityService.get();
         if (svc != null) svc.hideBlankOverlay();
         stopAudio();
+        stopMicPlayback();
         if (fileTransfer != null) fileTransfer.cancelAll();
         peerOn = false;
         status = "";

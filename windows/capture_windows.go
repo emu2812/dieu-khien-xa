@@ -58,15 +58,22 @@ func initPlatform() {
 	procSetProcessDPIAware.Call()
 }
 
-func screenSize() (int, int) {
+func primaryScreenSize() (int, int) {
 	w, _, _ := procGetSystemMetrics.Call(smCXScreen)
 	h, _, _ := procGetSystemMetrics.Call(smCYScreen)
 	return int(w), int(h)
 }
 
-// captureScreen chụp toàn bộ màn hình chính, trả ảnh RGBA kích thước thật.
+// screenSize trả kích thước màn hình đang chọn (v7 nhiều màn hình).
+func screenSize() (int, int) {
+	m := currentMonitor()
+	return m.width(), m.height()
+}
+
+// captureScreen chụp màn hình đang chọn, trả ảnh RGBA kích thước thật.
 func captureScreen() (*image.RGBA, error) {
-	w, h := screenSize()
+	mon := currentMonitor()
+	w, h := mon.width(), mon.height()
 	if w <= 0 || h <= 0 {
 		return nil, fmt.Errorf("không lấy được kích thước màn hình")
 	}
@@ -91,7 +98,8 @@ func captureScreen() (*image.RGBA, error) {
 	oldObj, _, _ := procSelectObject.Call(hdcMem, hBmp)
 	defer procSelectObject.Call(hdcMem, oldObj)
 
-	ok, _, _ := procBitBlt.Call(hdcMem, 0, 0, uintptr(w), uintptr(h), hdcScreen, 0, 0, srcCopy)
+	ok, _, _ := procBitBlt.Call(hdcMem, 0, 0, uintptr(w), uintptr(h), hdcScreen,
+		uintptr(int64(mon.left)), uintptr(int64(mon.top)), srcCopy)
 	if ok == 0 {
 		return nil, fmt.Errorf("BitBlt thất bại")
 	}

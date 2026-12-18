@@ -72,3 +72,11 @@ Text mới (relay nguyên vẹn):
 - Host hỏi chấp nhận: khi viewer vào và host bật chế độ hỏi, host gửi {"t":"ask"} chờ người dùng bấm; viewer nhận {"t":"wait-accept"}; host đồng ý gửi {"t":"accepted"}, từ chối {"t":"rejected"} rồi đóng phiên viewer. Mặc định tắt (mã cố định của chủ máy vào thẳng), bật trong cài đặt host.
 - Danh bạ thiết bị: lưu cục bộ từng phía (tên + mã + mật khẩu), không gửi lên máy chủ.
 - QR kết nối: mã QR chứa link web kèm mã+mật khẩu dạng #code=...&pass=... để quét mở web điều khiển ngay.
+
+## Bổ sung v7 — Đợt 2 (18/12/2026)
+- Nhiều màn hình Windows: host info kèm "screens":n; viewer gửi {"t":"screen","i":0} chọn màn hình; tọa độ điều khiển theo màn hình đang chọn.
+- Truyền file nối tiếp: file-begin kèm "offset" nếu gửi tiếp phần còn thiếu; receiver báo {"t":"file-have","id":...,"have":bytes} khi nhận file-begin trùng tên+dung lượng còn dở.
+- Gửi thư mục: nén thành .zip phía gửi (Android/Windows/web nếu làm được) rồi gửi như file thường, tên giữ nguyên + .zip.
+- Micro hai chiều: viewer gửi tiếng micro dạng binary 0x04 + PCM16LE mono 16kHz, host phát ra loa; bật/tắt bằng {"t":"mic","on":true}.
+- Thu phóng/xoay phía viewer Android: chụm hai ngón phóng to hình, nút xoay ngang/dọc.
+- Khay hệ thống Windows: biểu tượng cạnh đồng hồ, menu chuột phải xem mã/sao chép, mở cửa sổ, bật tắt tự chạy, thoát.

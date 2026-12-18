@@ -7,6 +7,7 @@ package main
 //   text {"t":"file-cancel","id":"..."} hủy, xóa file dở.
 
 import (
+	"archive/zip"
 	crand "crypto/rand"
 	"encoding/json"
 	"fmt"
@@ -27,9 +28,15 @@ type incomingFile struct {
 	name      string
 	size      int64
 	received  int64
-	path      string
+	path      string // file tạm .dangnhan trong lúc nhận; xong đổi tên thành file thật
 	f         *os.File
 	lastPrint int64
+}
+
+// partialPath: file nhận dở giữ lại để nối tiếp (v7). Tên gồm cả dung lượng
+// để chỉ nối đúng file trùng tên+dung lượng.
+func partialPath(dir, safe string, size int64) string {
+	return filepath.Join(dir, fmt.Sprintf("%s.%d.dangnhan", safe, size))
 }
 
 type fileReceiver struct {
@@ -90,23 +97,47 @@ func uniquePath(dir, name string) string {
 	}
 }
 
-func (r *fileReceiver) begin(id, name string, size int64) {
+// begin mở file nhận; nếu còn file dở trùng tên+dung lượng thì mở nối tiếp
+// và trả số byte đã có (have) để phía gọi báo file-have cho phía gửi.
+// offset là vị trí phía gửi tuyên bố sẽ gửi tiếp (0 nếu gửi từ đầu).
+func (r *fileReceiver) begin(id, name string, size, offset int64) int64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if old, ok := r.files[id]; ok { // id trùng: đóng file dở cũ
+	if old, ok := r.files[id]; ok { // id trùng trong cùng phiên: đóng, giữ file dở
 		old.f.Close()
-		os.Remove(old.path)
 		delete(r.files, id)
 	}
 	safe := safeFileName(name)
-	path := uniquePath(downloadDir(), safe)
-	f, err := os.Create(path)
+	dir := downloadDir()
+	path := partialPath(dir, safe, size)
+	var have int64
+	if info, err := os.Stat(path); err == nil && info.Size() > 0 && info.Size() <= size {
+		have = info.Size()
+	}
+	if offset > 0 && offset < have {
+		// Phía gửi gửi lại từ vị trí sớm hơn: cắt file dở về đúng vị trí đó.
+		if err := os.Truncate(path, offset); err == nil {
+			have = offset
+		}
+	}
+	// offset > have: thiếu đoạn giữa, không nối được; báo have thật để
+	// phía gửi (nếu chờ file-have) gửi lại từ have.
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		fmt.Printf("Không tạo được file nhận %s: %v\n", path, err)
-		return
+		return 0
 	}
-	r.files[id] = &incomingFile{id: id, name: safe, size: size, path: path, f: f}
-	fmt.Printf("Đang nhận file %s (%s)...\n", safe, humanSize(size))
+	if have == 0 {
+		// File dở cũ không dùng được (rỗng hoặc đã đủ) thì ghi lại từ đầu.
+		_ = f.Truncate(0)
+	}
+	r.files[id] = &incomingFile{id: id, name: safe, size: size, received: have, path: path, f: f, lastPrint: have}
+	if have > 0 {
+		fmt.Printf("Nhận tiếp file %s từ %s/%s (đã có sẵn phần đầu).\n", safe, humanSize(have), humanSize(size))
+	} else {
+		fmt.Printf("Đang nhận file %s (%s)...\n", safe, humanSize(size))
+	}
+	return have
 }
 
 // chunk nhận payload binary đã gồm byte 0x02 + 8 byte id + dữ liệu.
@@ -139,6 +170,8 @@ func (r *fileReceiver) chunk(payload []byte) {
 }
 
 // end đóng file, trả về (đường dẫn, ok) để phía gọi gửi file-done.
+// Nhận trọn vẹn thì đổi file tạm thành tên thật trong Downloads;
+// chưa trọn thì giữ file tạm để lần sau nối tiếp (v7).
 func (r *fileReceiver) end(id string) (string, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -149,14 +182,19 @@ func (r *fileReceiver) end(id string) (string, bool) {
 	delete(r.files, id)
 	err := in.f.Close()
 	good := err == nil && (in.size <= 0 || in.received == in.size)
-	if good {
-		fmt.Printf("Đã nhận xong file %s (%s). Đã lưu tại: %s\n",
-			in.name, humanSize(in.received), in.path)
-	} else {
-		fmt.Printf("Nhận file %s chưa trọn vẹn: nhận %s/%s, lỗi đóng file: %v. File dở tại: %s\n",
-			in.name, humanSize(in.received), humanSize(in.size), err, in.path)
+	if !good {
+		fmt.Printf("Nhận file %s chưa trọn vẹn: nhận %s/%s, lỗi đóng file: %v. Giữ phần đã nhận để nối tiếp lần sau.\n",
+			in.name, humanSize(in.received), humanSize(in.size), err)
+		return in.path, false
 	}
-	return in.path, good
+	final := uniquePath(filepath.Dir(in.path), in.name)
+	if rerr := os.Rename(in.path, final); rerr != nil {
+		fmt.Printf("Đã nhận xong file %s nhưng đổi tên file tạm lỗi: %v. File tại: %s\n", in.name, rerr, in.path)
+		return in.path, true
+	}
+	fmt.Printf("Đã nhận xong file %s (%s). Đã lưu tại: %s\n",
+		in.name, humanSize(in.received), final)
+	return final, true
 }
 
 func (r *fileReceiver) cancel(id string) {
@@ -170,14 +208,15 @@ func (r *fileReceiver) cancel(id string) {
 	}
 }
 
-// cleanupAll xóa mọi file đang nhận dở khi phiên kết nối kết thúc.
+// cleanupAll đóng mọi file đang nhận dở khi phiên kết nối kết thúc,
+// GIỮ phần đã nhận trên đĩa để phiên sau nối tiếp (v7).
 func (r *fileReceiver) cleanupAll() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for id, in := range r.files {
 		in.f.Close()
-		os.Remove(in.path)
-		fmt.Printf("Kết nối rớt giữa chừng, đã xóa file nhận dở %s.\n", in.name)
+		fmt.Printf("Kết nối rớt giữa chừng, giữ %s/%s của file %s để nối tiếp lần sau.\n",
+			humanSize(in.received), humanSize(in.size), in.name)
 		delete(r.files, id)
 	}
 }
@@ -199,16 +238,92 @@ func randomFileID() string {
 	return string(b)
 }
 
-// sendFileToViewer gửi một file sang viewer, chờ file-done tối đa 60 giây.
-// doneChans là bảng chờ xác nhận của phiên, do luồng nhận điền vào.
-func sendFileToViewer(ws *wsConn, path string, doneChans *sync.Map) error {
+// zipDirectory nén thư mục thành file .zip tạm, trả đường dẫn file zip.
+// Tên trong zip giữ cấu trúc thư mục con; file không đọc được thì bỏ qua
+// và in cảnh báo, không hỏng cả lần gửi.
+func zipDirectory(dir string) (string, error) {
+	base := filepath.Base(filepath.Clean(dir))
+	tmp, err := os.CreateTemp("", "dieukhienxa-"+base+"-*.zip")
+	if err != nil {
+		return "", err
+	}
+	zw := zip.NewWriter(tmp)
+	walkErr := filepath.Walk(dir, func(p string, info os.FileInfo, err error) error {
+		if err != nil {
+			fmt.Printf("  Bỏ qua %s: %v\n", p, err)
+			return nil
+		}
+		rel, rerr := filepath.Rel(filepath.Dir(filepath.Clean(dir)), p)
+		if rerr != nil {
+			return nil
+		}
+		rel = filepath.ToSlash(rel)
+		if info.IsDir() {
+			_, _ = zw.Create(rel + "/")
+			return nil
+		}
+		hdr, herr := zip.FileInfoHeader(info)
+		if herr != nil {
+			return nil
+		}
+		hdr.Name = rel
+		hdr.Method = zip.Deflate
+		w, werr := zw.CreateHeader(hdr)
+		if werr != nil {
+			return nil
+		}
+		f, ferr := os.Open(p)
+		if ferr != nil {
+			fmt.Printf("  Bỏ qua file không mở được %s: %v\n", p, ferr)
+			return nil
+		}
+		_, cerr := io.Copy(w, f)
+		f.Close()
+		if cerr != nil {
+			fmt.Printf("  Lỗi nén %s: %v\n", p, cerr)
+		}
+		return nil
+	})
+	if err := zw.Close(); err != nil && walkErr == nil {
+		walkErr = err
+	}
+	if err := tmp.Close(); err != nil && walkErr == nil {
+		walkErr = err
+	}
+	if walkErr != nil {
+		os.Remove(tmp.Name())
+		return "", walkErr
+	}
+	return tmp.Name(), nil
+}
+
+// sendFileToViewer gửi một file (hoặc thư mục, tự nén zip) sang viewer,
+// chờ file-have để nối tiếp phần còn thiếu (v7), chờ file-done tối đa 60 giây.
+// doneChans/haveChans là bảng chờ của phiên, do luồng nhận điền vào.
+func sendFileToViewer(ws *wsConn, path string, doneChans, haveChans *sync.Map) error {
 	info, err := os.Stat(path)
 	if err != nil {
 		return fmt.Errorf("không mở được file %s: %v", path, err)
 	}
+	displayName := filepath.Base(filepath.Clean(path))
+	sendPath := path
 	if info.IsDir() {
-		return fmt.Errorf("%s là thư mục, chỉ gửi được file", path)
+		fmt.Printf("Đang nén thư mục %s thành %s.zip để gửi...\n", displayName, displayName)
+		zipPath, zerr := zipDirectory(path)
+		if zerr != nil {
+			return fmt.Errorf("nén thư mục %s lỗi: %v", path, zerr)
+		}
+		defer os.Remove(zipPath)
+		sendPath = zipPath
+		displayName += ".zip"
+		if info, err = os.Stat(sendPath); err != nil {
+			return err
+		}
 	}
+	return sendRegularFile(ws, sendPath, displayName, info.Size(), doneChans, haveChans)
+}
+
+func sendRegularFile(ws *wsConn, path, name string, size int64, doneChans, haveChans *sync.Map) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -216,11 +331,12 @@ func sendFileToViewer(ws *wsConn, path string, doneChans *sync.Map) error {
 	defer f.Close()
 
 	id := randomFileID()
-	name := filepath.Base(path)
-	size := info.Size()
 	done := make(chan bool, 1)
 	doneChans.Store(id, done)
 	defer doneChans.Delete(id)
+	haveCh := make(chan int64, 1)
+	haveChans.Store(id, haveCh)
+	defer haveChans.Delete(id)
 
 	begin, _ := json.Marshal(map[string]any{
 		"t": "file-begin", "id": id, "name": name, "size": size,
@@ -228,19 +344,37 @@ func sendFileToViewer(ws *wsConn, path string, doneChans *sync.Map) error {
 	if err := ws.writeText(string(begin)); err != nil {
 		return err
 	}
+	// Chờ ngắn file-have: phía nhận bản mới báo ngay số byte đã có;
+	// phía nhận bản cũ không báo thì hết chờ rồi gửi từ đầu như cũ.
+	var offset int64
+	select {
+	case have := <-haveCh:
+		if have > 0 && have <= size {
+			offset = have
+		}
+	case <-time.After(800 * time.Millisecond):
+	}
+	if offset > 0 {
+		if _, err := f.Seek(offset, io.SeekStart); err != nil {
+			offset = 0
+			_, _ = f.Seek(0, io.SeekStart)
+		} else {
+			fmt.Printf("Máy kia đã có %s/%s của file %s, gửi tiếp phần còn thiếu.\n",
+				humanSize(offset), humanSize(size), name)
+		}
+	}
 	fmt.Printf("Đang gửi file %s (%s) sang máy kia...\n", name, humanSize(size))
 
 	buf := make([]byte, 1+8+fileChunkSize)
 	buf[0] = 0x02
 	copy(buf[1:9], id)
-	var sent int64
-	var lastPrint int64
-	for {
+	sent := offset
+	lastPrint := offset
+	for sent < size {
 		n, rerr := f.Read(buf[9:])
 		if n > 0 {
 			if err := ws.writeBinary(buf[:9+n]); err != nil {
-				cancel, _ := json.Marshal(map[string]any{"t": "file-cancel", "id": id})
-				_ = ws.writeText(string(cancel))
+				// Không gửi file-cancel: giữ phần máy kia đã nhận để nối tiếp.
 				return fmt.Errorf("rớt kết nối khi đang gửi %s: %v", name, err)
 			}
 			sent += int64(n)
@@ -270,7 +404,7 @@ func sendFileToViewer(ws *wsConn, path string, doneChans *sync.Map) error {
 		if ok {
 			fmt.Printf("Máy kia đã nhận xong file %s.\n", name)
 		} else {
-			fmt.Printf("Máy kia báo nhận file %s không trọn vẹn.\n", name)
+			fmt.Printf("Máy kia báo nhận file %s không trọn vẹn; gửi lại sẽ nối tiếp phần thiếu.\n", name)
 		}
 	case <-time.After(60 * time.Second):
 		fmt.Printf("Đã gửi hết file %s nhưng máy kia không xác nhận (có thể bản app cũ chưa hỗ trợ nhận file).\n", name)

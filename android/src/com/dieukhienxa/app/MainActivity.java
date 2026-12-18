@@ -48,11 +48,12 @@ public class MainActivity extends Activity {
 
     private static final int REQ_CAPTURE = 1001;
     private static final int REQ_FILE = 1002;
+    private static final int REQ_FOLDER = 1003;
     private final SecureRandom random = new SecureRandom();
     private final Handler ui = new Handler(Looper.getMainLooper());
 
     private TextView codeView, passView, hostStatus, modeView;
-    private Button startBtn, stopBtn, accessBtn, sendFileBtn, newCodeBtn, saveFixedBtn, batteryBtn;
+    private Button startBtn, stopBtn, accessBtn, sendFileBtn, sendFolderBtn, newCodeBtn, saveFixedBtn, batteryBtn;
     private Button updateBtn, installUpdateBtn;
     private TextView updateStatus;
     private long latestVersionCode;
@@ -370,9 +371,21 @@ public class MainActivity extends Activity {
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             i.addCategory(Intent.CATEGORY_OPENABLE);
             i.setType("*/*");
+            i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
             startActivityForResult(i, REQ_FILE);
         });
         root.addView(sendFileBtn, lp(12));
+
+        sendFolderBtn = button("🗂 Gửi thư mục sang máy kia (nén zip)");
+        sendFolderBtn.setOnClickListener(v -> {
+            if (!HostService.running || !HostService.peerOn) {
+                toast("Máy kia chưa kết nối");
+                return;
+            }
+            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE),
+                    REQ_FOLDER);
+        });
+        root.addView(sendFolderBtn, lp(8));
 
         root.addView(label("Chạy nền: khi đã bấm Bắt đầu, app giữ kết nối kể cả "
                 + "khi đóng app khỏi danh sách gần đây hoặc tắt màn hình. "
@@ -627,10 +640,23 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_FOLDER) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                HostService.sendFolder(data.getData());
+            }
+            return;
+        }
         if (requestCode == REQ_FILE) {
             if (resultCode == RESULT_OK && data != null) {
-                Uri uri = data.getData();
-                if (uri != null) HostService.sendFile(uri);
+                ClipData clip = data.getClipData();
+                if (clip != null && clip.getItemCount() > 0) {
+                    for (int i = 0; i < clip.getItemCount(); i++) {
+                        Uri uri = clip.getItemAt(i).getUri();
+                        if (uri != null) HostService.sendFile(uri);
+                    }
+                } else if (data.getData() != null) {
+                    HostService.sendFile(data.getData());
+                }
             }
             return;
         }
@@ -658,6 +684,8 @@ public class MainActivity extends Activity {
             startBtn.setEnabled(!HostService.running);
             stopBtn.setEnabled(HostService.running);
             sendFileBtn.setEnabled(HostService.running && HostService.peerApproved);
+            if (sendFolderBtn != null) sendFolderBtn.setEnabled(
+                    HostService.running && HostService.peerApproved);
             if (acceptRow != null) {
                 acceptRow.setVisibility(HostService.pendingAccept
                         ? View.VISIBLE : View.GONE);

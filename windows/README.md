@@ -87,6 +87,9 @@ GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o dist/dieu-khien
 - `background_windows.go` — chạy nền ẩn console, một bản duy nhất, nhật ký file.
 - `update_windows.go` — kiểm tra phiên bản qua `/api/version`, tải và tự thay exe mới.
 - `features_windows.go` — tính năng v6: clipboard, chất lượng hình, chỉ xem/khóa nhập/màn hình đen, lệnh hệ thống, chat, hỏi chấp nhận, nhật ký phiên.
+- `screens_windows.go` — nhiều màn hình v7: EnumDisplayMonitors, chọn màn hình chụp/điều khiển.
+- `mic_windows.go` — phát tiếng micro từ máy điều khiển ra loa bằng winmm waveOut.
+- `tray_windows.go` — biểu tượng khay hệ thống, menu chuột phải, bong bóng thông báo.
 
 ## Chạy nền
 - Gõ lệnh `nen` trong cửa sổ chương trình: ẩn cửa sổ, vẫn chờ kết nối ở nền. Nhật ký ghi vào `dieu-khien-xa.log` cạnh chương trình.
@@ -137,3 +140,31 @@ Phiên bản đang chạy hiện ngay ở đầu cửa sổ chương trình và 
   thời điểm máy điều khiển vào/ra, file gửi/nhận, lệnh hệ thống, chat.
 - **Link kết nối nhanh** chứa mã+mật khẩu hiện trong banner và lệnh
   `help`, mở link là vào web điều khiển ngay (dùng để tạo mã QR).
+
+## Tính năng đợt 2 (giao thức v7, bản 7.0)
+
+- **Nhiều màn hình**: máy có nhiều màn hình thì thông tin gửi cho máy điều
+  khiển kèm số màn hình (`screens`); máy điều khiển chọn màn hình bằng
+  `{"t":"screen","i":0}` (0 = màn hình chính). Hình chụp và tọa độ chuột
+  theo đúng màn hình đang chọn, kể cả màn hình phụ nằm bên trái/trên màn
+  hình chính (tọa độ âm) nhờ tọa độ tuyệt đối trên vùng ảo mọi màn hình.
+- **Truyền file nối tiếp**: file nhận dở được giữ trong Downloads dạng
+  `<tên>.<dung lượng>.dangnhan`; gửi lại cùng file (trùng tên+dung lượng)
+  thì máy nhận báo `file-have` số byte đã có và phía gửi chỉ gửi phần còn
+  thiếu. Rớt kết nối giữa chừng không xóa phần đã nhận; chỉ hủy rõ ràng
+  (`file-cancel`) mới xóa. Gửi file chờ tối đa 0,8 giây file-have, phía
+  nhận bản cũ không báo thì gửi từ đầu như trước.
+- **Gửi thư mục**: `gui <đường dẫn thư mục>` tự nén thành `<tên>.zip`
+  (giữ cấu trúc thư mục con) rồi gửi như file thường; kéo thả thư mục lên
+  exe cũng vậy. File không đọc được bị bỏ qua kèm cảnh báo.
+- **Micro hai chiều**: máy điều khiển bật micro (`{"t":"mic","on":true}`)
+  và gửi tiếng PCM16LE mono 16kHz (binary 0x04), máy này phát ra loa bằng
+  winmm waveOut; tắt micro, máy điều khiển ngắt hoặc phiên rớt thì dừng
+  phát và đóng loa. Hàng đợi tối đa ~2,5 giây, đầy thì bỏ đoạn mới để
+  tiếng không trễ dồn.
+- **Khay hệ thống**: biểu tượng cạnh đồng hồ hiện cả khi chạy nền lẫn khi
+  mở cửa sổ lệnh. Chuột phải: xem mã+mật khẩu (bấm để sao chép kèm link),
+  mở cửa sổ lệnh, bật/tắt tự chạy khi đăng nhập (có dấu tích), kiểm tra
+  cập nhật, thoát. Nhấp đúp mở cửa sổ lệnh. Có người kết nối hoặc nhận
+  file xong thì hiện bong bóng thông báo. Explorer khởi động lại thì
+  biểu tượng tự thêm lại.

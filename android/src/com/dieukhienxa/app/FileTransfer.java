@@ -8,6 +8,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
 import android.provider.MediaStore;
+import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
 import android.webkit.MimeTypeMap;
 
@@ -21,6 +22,12 @@ import java.security.SecureRandom;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 /**
  * Protocol v2 file transfer, shared by host and viewer.
@@ -53,7 +60,18 @@ final class FileTransfer {
         long got;
         File tmp;
         FileOutputStream out;
+        boolean expectingResume; // đã báo file-have, chờ file-begin offset/chunk
     }
+
+    // Gửi tuần tự từng file/thư mục, tránh nhiều luồng tranh băng thông.
+    private final ExecutorService sendExec = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "dkx-file-send");
+        t.setDaemon(true);
+        return t;
+    });
+    // id đang gửi -> phần máy kia đã có (file-have) để gửi nối tiếp.
+    private final Map<String, Long> haveById = new ConcurrentHashMap<>();
+    private final Map<String, CountDownLatch> haveLatch = new ConcurrentHashMap<>();
 
     private final Map<String, Receiving> receiving = new ConcurrentHashMap<>();
     private final Map<String, String> awaitingDone = new ConcurrentHashMap<>();
@@ -77,9 +95,80 @@ final class FileTransfer {
     // ---------- sending ----------
 
     void sendFile(final Uri uri) {
-        Thread t = new Thread(() -> doSend(uri), "dkx-file-send");
-        t.setDaemon(true);
-        t.start();
+        sendExec.execute(() -> doSend(uri));
+    }
+
+    /** Gửi thư mục SAF: nén zip đệ quy rồi gửi như file thường. */
+    void sendFolder(final Uri treeUri) {
+        sendExec.execute(() -> {
+            try {
+                String rootName = treeDisplayName(treeUri);
+                File zip = new File(ctx.getCacheDir(),
+                        sanitize(rootName) + "-" + System.currentTimeMillis() + ".zip");
+                status("Đang nén thư mục " + rootName + "…");
+                int[] count = {0};
+                try (ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(zip))) {
+                    String rootDoc = DocumentsContract.getTreeDocumentId(treeUri);
+                    zipTree(treeUri, rootDoc, rootName, zos, count);
+                }
+                if (count[0] == 0) {
+                    //noinspection ResultOfMethodCallIgnored
+                    zip.delete();
+                    status("Thư mục " + rootName + " trống — không gửi");
+                    return;
+                }
+                status("Đã nén " + count[0] + " file trong " + rootName
+                        + " (" + human(zip.length()) + "), đang gửi…");
+                doSendLocal(zip, sanitize(rootName) + ".zip", true);
+            } catch (Exception e) {
+                status("Nén/gửi thư mục thất bại: " + e.getMessage());
+            }
+        });
+    }
+
+    private String treeDisplayName(Uri treeUri) {
+        try {
+            String docId = DocumentsContract.getTreeDocumentId(treeUri);
+            Uri docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
+            try (Cursor c = ctx.getContentResolver().query(docUri,
+                    new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME},
+                    null, null, null)) {
+                if (c != null && c.moveToFirst() && !c.isNull(0)) return c.getString(0);
+            }
+        } catch (Exception ignored) { }
+        return "thu-muc";
+    }
+
+    private void zipTree(Uri treeUri, String docId, String path,
+                         ZipOutputStream zos, int[] count) throws Exception {
+        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId);
+        ContentResolver cr = ctx.getContentResolver();
+        try (Cursor c = cr.query(children, new String[]{
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE}, null, null, null)) {
+            if (c == null) return;
+            while (c.moveToNext()) {
+                String childId = c.getString(0);
+                String childName = sanitize(c.getString(1));
+                String mime = c.getString(2);
+                String childPath = path + "/" + childName;
+                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                    zipTree(treeUri, childId, childPath, zos, count);
+                } else {
+                    Uri docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId);
+                    try (InputStream in = cr.openInputStream(docUri)) {
+                        if (in == null) continue;
+                        zos.putNextEntry(new ZipEntry(childPath));
+                        copy(in, zos);
+                        zos.closeEntry();
+                        count[0]++;
+                    } catch (Exception e) {
+                        status("Bỏ qua file không đọc được: " + childPath);
+                    }
+                }
+            }
+        }
     }
 
     private void doSend(Uri uri) {
@@ -98,18 +187,62 @@ final class FileTransfer {
         } catch (Exception ignored) { }
         name = sanitize(name);
 
+        sendStream(name, size, () -> {
+            InputStream in = cr.openInputStream(uri);
+            if (in == null) throw new IllegalStateException("không mở được file");
+            return in;
+        });
+    }
+
+    private void doSendLocal(File file, String name, boolean deleteAfter) {
+        try {
+            sendStream(name, file.length(), () -> new FileInputStream(file));
+        } finally {
+            if (deleteAfter) {
+                //noinspection ResultOfMethodCallIgnored
+                file.delete();
+            }
+        }
+    }
+
+    private interface StreamOpener { InputStream open() throws Exception; }
+
+    private void sendStream(String name, long size, StreamOpener opener) {
         String id = newId();
         awaitingDone.put(id, name);
+        CountDownLatch latch = new CountDownLatch(1);
+        haveLatch.put(id, latch);
         if (!sender.sendText("{\"t\":\"file-begin\",\"id\":\"" + id
                 + "\",\"name\":\"" + Json.esc(name) + "\",\"size\":" + Math.max(0, size) + "}")) {
             awaitingDone.remove(id);
+            haveLatch.remove(id);
             status("Chưa kết nối — không gửi được file " + name);
             return;
         }
-        long sent = 0;
+        // Chờ máy kia báo phần đã nhận dở (file-have) để gửi nối tiếp.
+        long offset = 0;
+        try {
+            if (latch.await(900, TimeUnit.MILLISECONDS)) {
+                Long have = haveById.get(id);
+                if (have != null && have > 0 && (size <= 0 || have < size)) offset = have;
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            haveLatch.remove(id);
+            haveById.remove(id);
+        }
+        if (offset > 0) {
+            status("Gửi nối tiếp " + name + " từ " + human(offset)
+                    + " / " + human(size) + "…");
+            sender.sendText("{\"t\":\"file-begin\",\"id\":\"" + id
+                    + "\",\"name\":\"" + Json.esc(name) + "\",\"size\":"
+                    + Math.max(0, size) + ",\"offset\":" + offset + "}");
+        }
+        long sent = offset;
         int lastPct = -1;
-        try (InputStream in = cr.openInputStream(uri)) {
-            if (in == null) throw new IllegalStateException("không mở được file");
+        try (InputStream in = opener.open()) {
+            skipFully(in, offset);
             byte[] buf = new byte[CHUNK];
             int n;
             while ((n = readFully(in, buf)) > 0) {
@@ -148,7 +281,27 @@ final class FileTransfer {
         return off;
     }
 
+    private static void skipFully(InputStream in, long bytes) throws Exception {
+        long left = bytes;
+        while (left > 0) {
+            long skipped = in.skip(left);
+            if (skipped <= 0) {
+                if (in.read() < 0) break;
+                skipped = 1;
+            }
+            left -= skipped;
+        }
+    }
+
     // ---------- receiving ----------
+
+    /** File nhận dở giữ bền trong bộ nhớ app để gửi nối tiếp lần sau. */
+    private File partialFile(String name, long size) {
+        File dir = new File(ctx.getFilesDir(), "dkx-partial");
+        //noinspection ResultOfMethodCallIgnored
+        dir.mkdirs();
+        return new File(dir, sanitize(name) + "__" + size + ".part");
+    }
 
     /** Returns true if the text message belonged to file transfer. */
     boolean handleText(String json) {
@@ -158,17 +311,56 @@ final class FileTransfer {
             case "file-begin": {
                 String id = Json.str(json, "id");
                 if (id == null) return true;
+                String name = sanitize(Json.str(json, "name"));
+                long size = (long) Json.num(json, "size", 0);
+                long offset = (long) Json.num(json, "offset", 0);
+                Receiving existing = receiving.get(id);
+                if (existing != null && offset > 0) {
+                    // Gửi nối tiếp: giữ phần đã có, nhận tiếp từ offset.
+                    existing.expectingResume = false;
+                    status("Nhận nối tiếp " + name + " từ " + human(existing.got)
+                            + " / " + human(size) + "…");
+                    return true;
+                }
                 Receiving r = new Receiving();
-                r.name = sanitize(Json.str(json, "name"));
-                r.size = (long) Json.num(json, "size", 0);
+                r.name = name;
+                r.size = size;
                 try {
-                    r.tmp = File.createTempFile("dkx-", ".part", ctx.getCacheDir());
-                    r.out = new FileOutputStream(r.tmp);
-                    receiving.put(id, r);
-                    status("Đang nhận " + r.name + " (" + human(r.size) + ")…");
+                    r.tmp = partialFile(name, size);
+                    long have = r.tmp.exists() ? r.tmp.length() : 0;
+                    if (have > 0 && size > 0 && have < size && offset == 0) {
+                        // Đã nhận dở lần trước: báo file-have, chờ gửi tiếp.
+                        r.got = have;
+                        r.out = new FileOutputStream(r.tmp, true);
+                        r.expectingResume = true;
+                        receiving.put(id, r);
+                        sender.sendText("{\"t\":\"file-have\",\"id\":\"" + id
+                                + "\",\"have\":" + have + "}");
+                        status("Đã có sẵn " + human(have) + " của " + name
+                                + " — chờ máy kia gửi nối tiếp…");
+                    } else {
+                        if (have >= size && size > 0) {
+                            // Phần dở cũ không khớp dung lượng: bỏ, nhận lại từ đầu.
+                            //noinspection ResultOfMethodCallIgnored
+                            r.tmp.delete();
+                        }
+                        r.got = 0;
+                        r.out = new FileOutputStream(r.tmp, false);
+                        receiving.put(id, r);
+                        status("Đang nhận " + r.name + " (" + human(r.size) + ")…");
+                    }
                 } catch (Exception e) {
                     sender.sendText(doneJson(id, false));
                     status("Không nhận được " + r.name + ": " + e.getMessage());
+                }
+                return true;
+            }
+            case "file-have": {
+                String id = Json.str(json, "id");
+                if (id != null) {
+                    haveById.put(id, (long) Json.num(json, "have", 0));
+                    CountDownLatch latch = haveLatch.get(id);
+                    if (latch != null) latch.countDown();
                 }
                 return true;
             }
@@ -180,13 +372,21 @@ final class FileTransfer {
                 String where = "";
                 try {
                     r.out.close();
-                    where = saveToDownloads(r.tmp, r.name);
-                    ok = true;
+                    if (r.size > 0 && r.got < r.size) {
+                        // Chưa đủ: giữ phần dở để lần sau gửi nối tiếp.
+                        sender.sendText("{\"t\":\"file-have\",\"id\":\"" + id
+                                + "\",\"have\":" + r.got + "}");
+                        status("Nhận chưa đủ " + r.name + " (" + human(r.got)
+                                + " / " + human(r.size)
+                                + ") — đã giữ phần dở, gửi lại sẽ nối tiếp");
+                    } else {
+                        where = saveToDownloads(r.tmp, r.name);
+                        ok = true;
+                        //noinspection ResultOfMethodCallIgnored
+                        r.tmp.delete();
+                    }
                 } catch (Exception e) {
                     status("Lưu file " + r.name + " thất bại: " + e.getMessage());
-                } finally {
-                    //noinspection ResultOfMethodCallIgnored
-                    r.tmp.delete();
                 }
                 sender.sendText(doneJson(id, ok));
                 if (ok) status("Đã nhận file " + r.name + " — lưu ở " + where);
@@ -197,9 +397,9 @@ final class FileTransfer {
                 Receiving r = id == null ? null : receiving.remove(id);
                 if (r != null) {
                     try { r.out.close(); } catch (Exception ignored) { }
-                    //noinspection ResultOfMethodCallIgnored
-                    r.tmp.delete();
-                    status("Máy kia đã hủy gửi " + r.name);
+                    // Giữ phần đã nhận để lần gửi sau nối tiếp.
+                    status("Máy kia đã hủy gửi " + r.name
+                            + " — đã giữ phần nhận dở để nối tiếp");
                 }
                 return true;
             }
@@ -224,6 +424,13 @@ final class FileTransfer {
         Receiving r = receiving.get(id);
         if (r == null) return;
         try {
+            if (r.expectingResume) {
+                // Máy gửi cũ không nối tiếp, gửi lại từ đầu: xóa phần dở.
+                r.expectingResume = false;
+                r.out.close();
+                r.out = new FileOutputStream(r.tmp, false);
+                r.got = 0;
+            }
             r.out.write(data, 9, data.length - 9);
             r.got += data.length - 9;
             if (r.size > 0) {
@@ -232,19 +439,15 @@ final class FileTransfer {
         } catch (Exception e) {
             receiving.remove(id);
             try { r.out.close(); } catch (Exception ignored) { }
-            //noinspection ResultOfMethodCallIgnored
-            r.tmp.delete();
             sender.sendText(doneJson(id, false));
             status("Nhận file " + r.name + " thất bại: " + e.getMessage());
         }
     }
 
-    /** Peer left / disconnect: drop partial receives. */
+    /** Peer left / disconnect: đóng luồng, GIỮ file nhận dở để nối tiếp. */
     void cancelAll() {
         for (Receiving r : receiving.values()) {
             try { r.out.close(); } catch (Exception ignored) { }
-            //noinspection ResultOfMethodCallIgnored
-            r.tmp.delete();
         }
         receiving.clear();
         awaitingDone.clear();

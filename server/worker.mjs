@@ -102,6 +102,8 @@ const PAGE = `<!DOCTYPE html>
     <div class="btns">
       <button id="btnPickFile">📁 Chọn file gửi sang máy kia</button>
       <button id="btnAudio">🔇 Bật tiếng máy kia</button>
+      <button id="btnMic">🎤 Bật micro nói sang máy kia</button>
+      <button id="btnScreen" style="display:none">🖥 Màn hình 1</button>
     </div>
     <input id="fileInput" type="file" style="display:none">
     <div class="bar" id="fileBarWrap"><div id="fileBar"></div></div>
@@ -167,7 +169,7 @@ const PAGE = `<!DOCTYPE html>
   var $ = function (id) { return document.getElementById(id); };
   var ws = null, connected = false, manualClose = false, reconnectTimer = null;
   var reconnectDelay = 1000, pingTimer = null, lastUrl = null, frames = 0, fpsTimer = null;
-  var peerName = "", peerKind = "";
+  var peerName = "", peerKind = "", peerScreens = 1, curScreen = 0;
   try { $("code").value = localStorage.getItem("dkx_code") || ""; $("pass").value = localStorage.getItem("dkx_pass") || ""; } catch (e) {}
 
   function setStatus(text, cls) {
@@ -234,6 +236,8 @@ const PAGE = `<!DOCTYPE html>
           + (m.w && m.h ? " · " + m.w + "×" + m.h : "");
         $("peerInfo").textContent = peerName;
         peerKind = m.kind || "";
+        peerScreens = m.screens || 1;
+        $("btnScreen").style.display = peerScreens > 1 ? "" : "none";
         peerAudio = !!m.audio;
         updateAudioBtn();
       } else if (m.t === "file-begin") {
@@ -765,6 +769,50 @@ const PAGE = `<!DOCTYPE html>
       setStatus("Máy kia đã từ chối kết nối.", "err");
     }
   };
+  $("btnScreen").addEventListener("click", function () {
+    curScreen = (curScreen + 1) % Math.max(1, peerScreens);
+    send({ t: "screen", i: curScreen });
+    $("btnScreen").textContent = "🖥 Màn hình " + (curScreen + 1) + "/" + peerScreens;
+  });
+  var micStream = null, micCtx = null, micNode = null;
+  $("btnMic").addEventListener("click", function () {
+    if (micStream) {
+      micStream.getTracks().forEach(function (t) { t.stop(); });
+      if (micCtx) micCtx.close();
+      micStream = null; send({ t: "mic", on: false });
+      $("btnMic").textContent = "🎤 Bật micro nói sang máy kia";
+      return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setStatus("Trình duyệt không hỗ trợ micro.", "err"); return;
+    }
+    navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
+      micStream = stream;
+      micCtx = new (window.AudioContext || window.webkitAudioContext)();
+      var src = micCtx.createMediaStreamSource(stream);
+      micNode = micCtx.createScriptProcessor(4096, 1, 1);
+      var ratio = micCtx.sampleRate / 16000, carry = [];
+      micNode.onaudioprocess = function (e) {
+        if (!ws || ws.readyState !== 1) return;
+        var input = e.inputBuffer.getChannelData(0);
+        for (var i = 0; i < input.length; i += ratio) {
+          var v = Math.max(-1, Math.min(1, input[Math.floor(i)]));
+          carry.push(v < 0 ? v * 0x8000 : v * 0x7FFF);
+        }
+        while (carry.length >= 1600) {
+          var chunk = carry.splice(0, 1600);
+          var buf = new Uint8Array(1 + chunk.length * 2);
+          buf[0] = 0x04;
+          var dv = new DataView(buf.buffer);
+          for (var j = 0; j < chunk.length; j++) dv.setInt16(1 + j * 2, chunk[j], true);
+          ws.send(buf.buffer);
+        }
+      };
+      src.connect(micNode); micNode.connect(micCtx.destination);
+      send({ t: "mic", on: true });
+      $("btnMic").textContent = "🔇 Tắt micro";
+    }).catch(function () { setStatus("Không mở được micro, kiểm tra quyền trình duyệt.", "err"); });
+  });
   fetch("/api/version").then(function(r){return r.json();}).then(function(v){
     $("versionInfo").textContent = "Phiên bản mới nhất (đồng bộ tự động): Android " + v.android.versionName + " · Windows " + v.windows.version + ". Trong mỗi app đều có nút/lệnh cập nhật lên bản này.";
   }).catch(function(){ $("versionInfo").textContent = ""; });

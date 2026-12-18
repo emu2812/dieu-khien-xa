@@ -79,3 +79,22 @@ thì ký bằng khóa cố định để cài đè bản cũ; không có secret 
   `QrCode.java`, byte mode, sửa lỗi M, phiên bản 1-6, không thư viện
   ngoài) chứa link web kèm mã + mật khẩu, kèm link dạng chữ và nút
   sao chép.
+
+## Đợt 2 (v7, versionCode 8)
+- **Thu phóng/xoay phía điều khiển**: chụm hai ngón phóng to hình máy kia
+  tối đa 5x, kéo một ngón khi đã phóng để xem vùng khác (kéo nhanh trước
+  khi giữ 400ms; giữ lâu rồi kéo vẫn là kéo-thả trên máy kia), chạm vẫn
+  đúng tọa độ sau phóng. Nút Thu phóng đặt lại 1x, nút Xoay ngang/dọc.
+- **Micro hai chiều**: nút Bật micro ở phía điều khiển xin quyền
+  RECORD_AUDIO, gửi tiếng PCM 16kHz (binary 0x04) sang máy kia phát ra
+  loa; máy kia bật micro thì phía này cũng nghe được. Trạng thái báo bằng
+  tin `mic`.
+- **Truyền file nối tiếp**: file nhận dở giữ bền trong bộ nhớ app; gửi
+  lại cùng tên + dung lượng thì máy nhận báo `file-have`, máy gửi gửi
+  tiếp phần còn thiếu (chờ tối đa 0,9 giây; máy gửi cũ không nối tiếp
+  thì nhận lại từ đầu). Nhận chưa đủ không lưu file hỏng.
+- **Gửi thư mục**: chọn cây thư mục SAF ở cả phía chia sẻ và phía điều
+  khiển, app nén zip đệ quy (giữ cấu trúc) rồi gửi; chọn nhiều file cùng
+  lúc cũng được, gửi tuần tự.
+- **Chọn màn hình**: máy kia nhiều màn hình (`info.screens > 1`) thì nút
+  Màn hình xoay vòng gửi `{"t":"screen","i":n}`; điện thoại báo 1 màn hình.

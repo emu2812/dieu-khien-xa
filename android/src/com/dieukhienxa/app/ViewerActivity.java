@@ -2,7 +2,13 @@ package com.dieukhienxa.app;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.Manifest;
+import android.content.ClipData;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
+import android.media.AudioRecord;
+import android.media.MediaRecorder;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioManager;
@@ -48,6 +54,8 @@ public class ViewerActivity extends Activity {
     private volatile int remoteW = 0, remoteH = 0;
 
     private static final int REQ_FILE = 2001;
+    private static final int REQ_FOLDER = 2002;
+    private static final int REQ_MIC = 2003;
 
     private ImageView screen;
     private TextView statusView;
@@ -65,6 +73,20 @@ public class ViewerActivity extends Activity {
     private TextView latencyView, chatLogView;
     private EditText chatInput;
     private Button qualityBtn, viewOnlyBtn, lockInputBtn, blankBtn;
+    // Đợt 2 (v7): thu phóng/xoay, micro, chọn màn hình
+    private Button zoomBtn, rotateBtn, micBtn, screenBtn;
+    private float zoomScale = 1f, zoomTx = 0f, zoomTy = 0f;
+    private boolean pinching;
+    private float pinchStartDist, pinchStartScale, pinchFocusX, pinchFocusY;
+    private float pinchStartTx, pinchStartTy;
+    private boolean panning;
+    private float panStartX, panStartY, panStartTx, panStartTy;
+    private boolean landscape;
+    private volatile boolean micOn;
+    private AudioRecord micRecord;
+    private Thread micThread;
+    private volatile int remoteScreens = 1;
+    private int currentScreen = 0;
     private volatile boolean viewOnlyOn, lockInputOn, blankOn;
     private int qualityIdx = 1; // 0 smooth, 1 auto, 2 sharp
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -234,6 +256,19 @@ public class ViewerActivity extends Activity {
                 "Tắt máy kia? Phiên điều khiển sẽ ngắt.")));
         root.addView(row5);
 
+        LinearLayout row6 = new LinearLayout(this);
+        zoomBtn = smallBtn("🔍 Thu phóng: 1x", v -> resetZoom());
+        row6.addView(zoomBtn);
+        rotateBtn = smallBtn("🔄 Xoay ngang", v -> toggleRotate());
+        row6.addView(rotateBtn);
+        micBtn = smallBtn("🎤 Bật micro", v -> toggleMic());
+        row6.addView(micBtn);
+        screenBtn = smallBtn("🖥 Màn hình 1/1", v -> cycleScreen());
+        screenBtn.setEnabled(false);
+        row6.addView(screenBtn);
+        row6.addView(smallBtn("🗂 Gửi thư mục", v -> pickFolder()));
+        root.addView(row6);
+
         chatLogView = new TextView(this);
         chatLogView.setTextColor(Color.WHITE);
         chatLogView.setTextSize(13);
@@ -282,6 +317,7 @@ public class ViewerActivity extends Activity {
                     @Override public void onClosed(String reason) {
                         peerOn = false;
                         stopAudioPlayback();
+                        stopMic();
                         if (fileTransfer != null) fileTransfer.cancelAll();
                         if (!stopping) setStatus(reason + " — tự kết nối lại…");
                     }
@@ -309,6 +345,7 @@ public class ViewerActivity extends Activity {
                 peerOn = Json.bool(json, "on");
                 if (!peerOn) {
                     stopAudioPlayback();
+                    stopMic();
                     if (fileTransfer != null) fileTransfer.cancelAll();
                 }
                 setStatus(peerOn ? "Đang điều khiển máy kia"
@@ -318,13 +355,22 @@ public class ViewerActivity extends Activity {
             case "file-end":
             case "file-cancel":
             case "file-done":
+            case "file-have":
                 if (fileTransfer != null) fileTransfer.handleText(json);
+                break;
+            case "mic":
+                setStatus(Json.bool(json, "on")
+                        ? "Máy kia đang bật micro nói sang"
+                        : "Máy kia đã tắt micro");
                 break;
             case "info": {
                 remoteW = (int) Json.num(json, "w", 0);
                 remoteH = (int) Json.num(json, "h", 0);
                 String name = Json.str(json, "name");
                 remoteAudio = Json.bool(json, "audio");
+                remoteScreens = Math.max(1, (int) Json.num(json, "screens", 1));
+                if (currentScreen >= remoteScreens) currentScreen = 0;
+                ui.post(this::updateScreenBtn);
                 setStatus("Đang điều khiển: " + (name == null ? "máy kia" : name)
                         + " (" + remoteW + "×" + remoteH + ")"
                         + (remoteAudio ? "" : " — máy kia không phát được tiếng"));
@@ -384,6 +430,7 @@ public class ViewerActivity extends Activity {
             case 0x01: showFrame(data, 1); break;
             case 0x02: if (fileTransfer != null) fileTransfer.handleChunk(data); break;
             case 0x03: queueAudio(data); break;
+            case 0x04: queueMicAudio(data); break;
             default:
                 // Legacy v1 frame without type byte (raw JPEG starts 0xFF).
                 if ((data[0] & 0xFF) == 0xFF) showFrame(data, 0);
@@ -443,6 +490,9 @@ public class ViewerActivity extends Activity {
 
     /** Map a touch point in the ImageView to normalized 0..1 remote coords. */
     private float[] normalize(float vx, float vy) {
+        // Đảo biến đổi thu phóng (pivot 0,0): điểm chạm -> tọa độ gốc.
+        vx = (vx - zoomTx) / zoomScale;
+        vy = (vy - zoomTy) / zoomScale;
         int vw = screen.getWidth(), vh = screen.getHeight();
         if (vw == 0 || vh == 0 || remoteW == 0 || remoteH == 0) return null;
         float scale = Math.min((float) vw / remoteW, (float) vh / remoteH);
@@ -457,24 +507,83 @@ public class ViewerActivity extends Activity {
 
     private boolean onScreenTouch(View v, MotionEvent e) {
         switch (e.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN:
-                downX = e.getX(); downY = e.getY();
-                downAt = System.currentTimeMillis();
-                holdMode = false;
-                movedFar = false;
-                ui.postDelayed(holdChecker, 400);
+            case MotionEvent.ACTION_POINTER_DOWN: {
+                // Ngón thứ hai: bắt đầu chụm thu phóng, hủy chạm/vuốt đang dở.
+                ui.removeCallbacks(holdChecker);
+                if (holdMode) {
+                    float[] b = normalize(e.getX(0), e.getY(0));
+                    if (b != null) send(pt("up", b[0], b[1]));
+                    holdMode = false;
+                }
+                panning = false;
+                pinching = true;
+                pinchStartDist = Math.max(1f, pointerDist(e));
+                pinchStartScale = zoomScale;
+                pinchFocusX = (e.getX(0) + e.getX(1)) / 2f;
+                pinchFocusY = (e.getY(0) + e.getY(1)) / 2f;
+                pinchStartTx = zoomTx;
+                pinchStartTy = zoomTy;
                 return true;
+            }
             case MotionEvent.ACTION_MOVE: {
+                if (pinching && e.getPointerCount() >= 2) {
+                    float factor = pointerDist(e) / pinchStartDist;
+                    float newScale = Math.max(1f, Math.min(5f, pinchStartScale * factor));
+                    float ratio = newScale / pinchStartScale;
+                    // Giữ điểm giữa hai ngón cố định trên hình.
+                    zoomTx = pinchFocusX - (pinchFocusX - pinchStartTx) * ratio;
+                    zoomTy = pinchFocusY - (pinchFocusY - pinchStartTy) * ratio;
+                    zoomScale = newScale;
+                    applyZoom();
+                    return true;
+                }
+                if (panning) {
+                    zoomTx = panStartTx + (e.getX() - panStartX);
+                    zoomTy = panStartTy + (e.getY() - panStartY);
+                    applyZoom();
+                    return true;
+                }
                 float dx = e.getX() - downX, dy = e.getY() - downY;
-                if (Math.hypot(dx, dy) > 24) movedFar = true;
+                if (Math.hypot(dx, dy) > 24) {
+                    movedFar = true;
+                    ui.removeCallbacks(holdChecker);
+                    if (zoomScale > 1.01f && !holdMode) {
+                        // Đã phóng to: kéo một ngón để xem vùng khác.
+                        panning = true;
+                        panStartX = e.getX(); panStartY = e.getY();
+                        panStartTx = zoomTx; panStartTy = zoomTy;
+                        return true;
+                    }
+                }
                 if (holdMode) {
                     float[] n = normalize(e.getX(), e.getY());
                     if (n != null) send(pt("move", n[0], n[1]));
                 }
                 return true;
             }
+            case MotionEvent.ACTION_POINTER_UP:
+                if (e.getPointerCount() <= 2) {
+                    pinching = false;
+                    // Tránh chạm/vuốt ma sau khi thả ngón chụm.
+                    downAt = 0;
+                    movedFar = true;
+                }
+                return true;
+            case MotionEvent.ACTION_DOWN:
+                downX = e.getX(); downY = e.getY();
+                downAt = System.currentTimeMillis();
+                holdMode = false;
+                movedFar = false;
+                panning = false;
+                ui.postDelayed(holdChecker, 400);
+                return true;
             case MotionEvent.ACTION_UP: {
                 ui.removeCallbacks(holdChecker);
+                if (pinching || panning || downAt == 0) {
+                    pinching = false;
+                    panning = false;
+                    return true;
+                }
                 long dur = System.currentTimeMillis() - downAt;
                 float[] a = normalize(downX, downY);
                 float[] b = normalize(e.getX(), e.getY());
@@ -493,6 +602,8 @@ public class ViewerActivity extends Activity {
             }
             case MotionEvent.ACTION_CANCEL:
                 ui.removeCallbacks(holdChecker);
+                pinching = false;
+                panning = false;
                 if (holdMode) {
                     float[] b = normalize(e.getX(), e.getY());
                     if (b != null) send(pt("up", b[0], b[1]));
@@ -502,6 +613,160 @@ public class ViewerActivity extends Activity {
             default:
                 return false;
         }
+    }
+
+    private float pointerDist(MotionEvent e) {
+        return (float) Math.hypot(e.getX(0) - e.getX(1), e.getY(0) - e.getY(1));
+    }
+
+    private void applyZoom() {
+        int vw = screen.getWidth(), vh = screen.getHeight();
+        if (zoomScale <= 1.01f) {
+            zoomScale = 1f;
+            zoomTx = 0f;
+            zoomTy = 0f;
+        } else {
+            zoomTx = Math.max(vw * (1f - zoomScale), Math.min(0f, zoomTx));
+            zoomTy = Math.max(vh * (1f - zoomScale), Math.min(0f, zoomTy));
+        }
+        screen.setPivotX(0f);
+        screen.setPivotY(0f);
+        screen.setScaleX(zoomScale);
+        screen.setScaleY(zoomScale);
+        screen.setTranslationX(zoomTx);
+        screen.setTranslationY(zoomTy);
+        zoomBtn.setText(String.format(Locale.US, "🔍 Thu phóng: %.1fx", zoomScale));
+    }
+
+    private void resetZoom() {
+        zoomScale = 1f;
+        zoomTx = 0f;
+        zoomTy = 0f;
+        applyZoom();
+    }
+
+    private void toggleRotate() {
+        landscape = !landscape;
+        setRequestedOrientation(landscape
+                ? ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                : ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+        rotateBtn.setText(landscape ? "🔄 Xoay dọc" : "🔄 Xoay ngang");
+    }
+
+    // ---------- đợt 2 (v7): micro, chọn màn hình ----------
+
+    private void updateScreenBtn() {
+        screenBtn.setText("🖥 Màn hình " + (currentScreen + 1) + "/" + remoteScreens);
+        screenBtn.setEnabled(remoteScreens > 1);
+    }
+
+    private void cycleScreen() {
+        if (remoteScreens <= 1) {
+            Toast.makeText(this, "Máy kia chỉ có một màn hình", Toast.LENGTH_LONG).show();
+            return;
+        }
+        currentScreen = (currentScreen + 1) % remoteScreens;
+        send("{\"t\":\"screen\",\"i\":" + currentScreen + "}");
+        updateScreenBtn();
+        setStatus("Đã chuyển sang màn hình " + (currentScreen + 1)
+                + "/" + remoteScreens + " của máy kia");
+    }
+
+    private void toggleMic() {
+        if (micOn) {
+            send("{\"t\":\"mic\",\"on\":false}");
+            stopMic();
+            return;
+        }
+        if (!peerOn) {
+            Toast.makeText(this, "Chưa kết nối được máy kia", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
+            return;
+        }
+        startMic();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions,
+                                           int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_MIC && grantResults.length > 0
+                && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            startMic();
+        } else if (requestCode == REQ_MIC) {
+            Toast.makeText(this, "Chưa cho phép micro — không nói sang máy kia được",
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private synchronized void startMic() {
+        if (micOn) return;
+        try {
+            int minBuf = AudioRecord.getMinBufferSize(16000,
+                    AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+            micRecord = new AudioRecord(MediaRecorder.AudioSource.MIC, 16000,
+                    AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                    Math.max(minBuf, 6400));
+            if (micRecord.getState() != AudioRecord.STATE_INITIALIZED) {
+                micRecord.release();
+                micRecord = null;
+                Toast.makeText(this, "Không mở được micro", Toast.LENGTH_LONG).show();
+                return;
+            }
+            micRecord.startRecording();
+            micOn = true;
+            send("{\"t\":\"mic\",\"on\":true}");
+            ui.post(() -> micBtn.setText("🎤 Tắt micro"));
+            micThread = new Thread(() -> {
+                byte[] buf = new byte[3200]; // 100ms PCM16 16kHz mono
+                while (micOn && !stopping) {
+                    AudioRecord rec = micRecord;
+                    if (rec == null) break;
+                    int n = rec.read(buf, 0, buf.length);
+                    if (n > 0) {
+                        byte[] msg = new byte[n + 1];
+                        msg[0] = 0x04;
+                        System.arraycopy(buf, 0, msg, 1, n);
+                        WsClient c = ws;
+                        if (c != null && c.isOpen()) c.sendBinary(msg);
+                    } else if (n < 0) {
+                        break;
+                    }
+                }
+            }, "dkx-viewer-mic");
+            micThread.setDaemon(true);
+            micThread.start();
+        } catch (Exception e) {
+            micOn = false;
+            Toast.makeText(this, "Không mở được micro: " + e.getMessage(),
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private synchronized void stopMic() {
+        boolean was = micOn;
+        micOn = false;
+        if (micRecord != null) {
+            try { micRecord.stop(); } catch (Exception ignored) { }
+            try { micRecord.release(); } catch (Exception ignored) { }
+            micRecord = null;
+        }
+        if (micThread != null) {
+            micThread.interrupt();
+            micThread = null;
+        }
+        if (was) ui.post(() -> micBtn.setText("🎤 Bật micro"));
+    }
+
+    /** Tiếng micro máy kia gửi sang (0x04): phát ra loa máy này. */
+    private void queueMicAudio(byte[] data) {
+        if (data.length < 2) return;
+        if (!audioOn) startAudioPlayback();
+        queueAudio(data);
     }
 
     // ---------- đợt 1 (v6): chất lượng, hệ thống, chat ----------
@@ -554,15 +819,39 @@ public class ViewerActivity extends Activity {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType("*/*");
+        i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
         startActivityForResult(i, REQ_FILE);
+    }
+
+    private void pickFolder() {
+        if (!peerOn) {
+            Toast.makeText(this, "Chưa kết nối được máy kia", Toast.LENGTH_LONG).show();
+            return;
+        }
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        startActivityForResult(i, REQ_FOLDER);
     }
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQ_FILE && resultCode == RESULT_OK && data != null) {
+        if (resultCode != RESULT_OK || data == null) return;
+        if (requestCode == REQ_FOLDER) {
             Uri uri = data.getData();
-            if (uri != null) fileTransfer.sendFile(uri);
+            if (uri != null) fileTransfer.sendFolder(uri);
+            return;
+        }
+        if (requestCode == REQ_FILE) {
+            ClipData clip = data.getClipData();
+            if (clip != null && clip.getItemCount() > 0) {
+                for (int i = 0; i < clip.getItemCount(); i++) {
+                    Uri uri = clip.getItemAt(i).getUri();
+                    if (uri != null) fileTransfer.sendFile(uri);
+                }
+            } else {
+                Uri uri = data.getData();
+                if (uri != null) fileTransfer.sendFile(uri);
+            }
         }
     }
 
@@ -662,6 +951,7 @@ public class ViewerActivity extends Activity {
         try { stopService(new Intent(this, ViewerService.class)); }
         catch (Exception ignored) { }
         stopAudioPlayback();
+        stopMic();
         if (fileTransfer != null) fileTransfer.cancelAll();
         ui.removeCallbacks(holdChecker);
         if (ws != null) ws.close();

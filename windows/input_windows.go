@@ -24,6 +24,7 @@ const (
 	mouseMiddleUp   = 0x0040
 	mouseWheel      = 0x0800
 	mouseAbsolute   = 0x8000
+	mouseVirtualDesk = 0x4000 // tọa độ tuyệt đối trên toàn bộ vùng ảo mọi màn hình
 
 	keyUpFlag    = 0x0002
 	keyUnicode   = 0x0004
@@ -67,7 +68,10 @@ func sendKey(vk, scan uint16, flags uint32) {
 	procSendInput.Call(1, uintptr(unsafe.Pointer(&ev)), unsafe.Sizeof(ev))
 }
 
-// absXY đổi tọa độ chuẩn hóa 0..1 sang tọa độ tuyệt đối 0..65535 của SendInput.
+// absXY đổi tọa độ chuẩn hóa 0..1 trên màn hình đang chọn sang tọa độ
+// tuyệt đối 0..65535 của SendInput trên vùng ảo mọi màn hình (v7):
+// pixel = gốc màn hình chọn + tỉ lệ * kích thước màn hình chọn, rồi
+// chuẩn hóa theo vùng ảo (gốc vùng ảo có thể âm với màn hình phụ).
 func absXY(x, y float64) (int32, int32) {
 	if x < 0 {
 		x = 0
@@ -81,12 +85,21 @@ func absXY(x, y float64) (int32, int32) {
 	if y > 1 {
 		y = 1
 	}
-	return int32(x * 65535), int32(y * 65535)
+	mon := currentMonitor()
+	px := float64(mon.left) + x*float64(mon.width()-1)
+	py := float64(mon.top) + y*float64(mon.height()-1)
+	vx, vy, vw, vh := virtualBounds()
+	if vw <= 1 || vh <= 1 {
+		return int32(x * 65535), int32(y * 65535)
+	}
+	dx := int32((px - float64(vx)) * 65535 / float64(vw-1))
+	dy := int32((py - float64(vy)) * 65535 / float64(vh-1))
+	return dx, dy
 }
 
 func mouseMoveTo(x, y float64) {
 	dx, dy := absXY(x, y)
-	sendMouse(dx, dy, 0, mouseMove|mouseAbsolute)
+	sendMouse(dx, dy, 0, mouseMove|mouseAbsolute|mouseVirtualDesk)
 }
 
 func doTap(x, y float64) {

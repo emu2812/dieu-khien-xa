@@ -48,6 +48,9 @@ type controlMsg struct {
 	Q    string `json:"q"`
 	A    string `json:"a"`
 	Ts   int64  `json:"ts"`
+	I    int    `json:"i"`
+	Have int64  `json:"have"`
+	Offset int64 `json:"offset"`
 }
 
 // sendQueue chứa đường dẫn file chờ gửi sang viewer (kéo thả lên exe
@@ -147,6 +150,7 @@ func main() {
 	credMu.Lock()
 	curCode, curPass, curFixed = code, pass, fixed
 	credMu.Unlock()
+	startTray() // biểu tượng khay hệ thống, cả chế độ nền lẫn console
 	name, _ := os.Hostname()
 	if name == "" {
 		name = "May tinh Windows"
@@ -194,6 +198,7 @@ func main() {
 		sendQueue <- arg
 	}
 	if !hidden {
+		consoleStarted.Store(true)
 		go consoleCommands()
 	}
 	// Tự kiểm tra bản mới lặng lẽ ở luồng nền, không chặn kết nối.
@@ -263,12 +268,14 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 
 	receiver := newFileReceiver()
 	defer receiver.cleanupAll()
+	defer stopMicPlayback()
 	defer func() {
 		viewOnly.Store(false)
 		setLockInput(false)
 		setBlank(false)
 	}()
 	var doneChans sync.Map // id file đang gửi -> chan bool chờ file-done
+	var haveChans sync.Map // id file đang gửi -> chan int64 chờ file-have (nối tiếp)
 
 	// Điều khiển luồng âm thanh loopback theo yêu cầu của viewer.
 	var audioMu sync.Mutex
@@ -338,7 +345,7 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 				continue
 			}
 			logSession("Bắt đầu gửi file: %s", path)
-			if err := sendFileToViewer(ws, path, &doneChans); err != nil {
+			if err := sendFileToViewer(ws, path, &doneChans, &haveChans); err != nil {
 				fmt.Println("Gửi file lỗi:", err)
 				select {
 				case sendQueue <- path:
@@ -361,9 +368,11 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 				return
 			}
 			if msg.opcode == opBinary {
-				// Binary v2: byte đầu phân loại. Host chỉ nhận chunk file 0x02.
+				// Binary: 0x02 chunk file, 0x04 tiếng micro viewer (v7).
 				if peerOn.Load() && len(msg.payload) > 0 && msg.payload[0] == 0x02 {
 					receiver.chunk(msg.payload)
+				} else if peerOn.Load() && len(msg.payload) > 1 && msg.payload[0] == 0x04 {
+					feedMic(msg.payload[1:])
 				}
 				continue
 			}
@@ -381,10 +390,12 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 					acceptPeer := func() {
 						peerOn.Store(true)
 						fmt.Println("Có người đã kết nối vào máy này.")
+						trayBalloon("Điều Khiển Xa", "Có người đã kết nối vào máy này.")
 						w, h := screenSize()
 						info, _ := json.Marshal(map[string]any{
 							"t": "info", "w": w, "h": h, "name": name, "kind": "pc",
 							"audio": audioAvailable,
+							"screens": screenCount(), "screen": int(selectedScreen.Load()),
 						})
 						_ = ws.writeText(string(info))
 					}
@@ -409,6 +420,7 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 				} else {
 					peerOn.Store(false)
 					stopAudio()
+					stopMicPlayback()
 					viewOnly.Store(false)
 					setLockInput(false)
 					setBlank(false)
@@ -445,6 +457,24 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 			case "chat":
 				fmt.Printf("[Tin nhắn từ máy điều khiển] %s\n", cm.S)
 				logSession("Chat từ máy điều khiển: %s", cm.S)
+			case "screen":
+				if peerOn.Load() {
+					idx := setSelectedScreen(cm.I)
+					w, h := screenSize()
+					fmt.Printf("Máy điều khiển chọn màn hình %d/%d (%dx%d).\n", idx+1, screenCount(), w, h)
+					info, _ := json.Marshal(map[string]any{
+						"t": "info", "w": w, "h": h, "name": name, "kind": "pc",
+						"audio": audioAvailable,
+						"screens": screenCount(), "screen": idx,
+					})
+					_ = ws.writeText(string(info))
+				}
+			case "mic":
+				if cm.On && peerOn.Load() {
+					startMicPlayback()
+				} else {
+					stopMicPlayback()
+				}
 			case "tap":
 				if peerOn.Load() && !viewOnly.Load() {
 					doTap(cm.X, cm.Y)
@@ -482,7 +512,11 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 					continue
 				}
 				logSession("Bắt đầu nhận file: %s (%d byte)", cm.Name, cm.Size)
-				receiver.begin(cm.ID, cm.Name, cm.Size)
+				have := receiver.begin(cm.ID, cm.Name, cm.Size, cm.Offset)
+				haveMsg, _ := json.Marshal(map[string]any{
+					"t": "file-have", "id": cm.ID, "have": have,
+				})
+				_ = ws.writeText(string(haveMsg))
 			case "file-end":
 				savedPath, ok := receiver.end(cm.ID)
 				logSession("Nhận file xong: %s ok=%v", savedPath, ok)
@@ -490,12 +524,22 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 					"t": "file-done", "id": cm.ID, "ok": ok,
 				})
 				_ = ws.writeText(string(doneMsg))
+				if ok {
+					trayBalloon("Điều Khiển Xa", "Đã nhận xong file: "+savedPath)
+				}
 			case "file-cancel":
 				receiver.cancel(cm.ID)
 			case "file-done":
 				if ch, found := doneChans.Load(cm.ID); found {
 					select {
 					case ch.(chan bool) <- cm.OK:
+					default:
+					}
+				}
+			case "file-have":
+				if ch, found := haveChans.Load(cm.ID); found {
+					select {
+					case ch.(chan int64) <- cm.Have:
 					default:
 					}
 				}
@@ -525,6 +569,7 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 	// hoặc tối thiểu 1 khung/giây để phía kia biết máy còn sống.
 	var lastHash uint64
 	var lastSent time.Time
+	lastForce := forceFrame.Load()
 	for {
 		_, _, gap := qualityParams()
 		select {
@@ -542,7 +587,9 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 			}
 			h := frameHash(img.Pix)
 			now := time.Now()
-			if h == lastHash && now.Sub(lastSent) < time.Second {
+			forced := forceFrame.Load() != lastForce
+			lastForce = forceFrame.Load()
+			if !forced && h == lastHash && now.Sub(lastSent) < time.Second {
 				continue
 			}
 			qMax, qJPG, _ := qualityParams()
@@ -588,7 +635,7 @@ func printHelp() {
 		kind = "cố định"
 	}
 	fmt.Println("Các lệnh trong cửa sổ này:")
-	fmt.Println("  gui <đường dẫn file>              gửi file sang máy đang điều khiển")
+	fmt.Println("  gui <đường dẫn file/thư mục>      gửi file/thư mục (tự nén zip) sang máy đang điều khiển")
 	fmt.Println("  macodinh <mã 6 số> <mật khẩu>     đặt mã cố định (mật khẩu 4-8 số),")
 	fmt.Println("                                    áp dụng ngay và mọi lần mở sau")
 	fmt.Println("  xoa-macodinh                      xóa mã cố định, quay về mã ngẫu nhiên")
