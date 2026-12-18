@@ -14,7 +14,7 @@ const PAGE = `<!DOCTYPE html>
   header { padding:6px 10px 2px; text-align:center; }
   h1 { margin:0; font-size:18px; letter-spacing:.5px; display:inline; }
   .sub { display:none; }
-  main { max-width:1100px; margin:0 auto; padding:4px 8px 12px; }
+  main { max-width:none; margin:0; padding:4px 6px 12px; }
   .card { background:#1e293b; border:1px solid #334155; border-radius:10px; padding:8px; margin-bottom:6px; }
   .row { display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end; }
   label { display:block; font-size:11px; color:#94a3b8; margin-bottom:2px; }
@@ -31,10 +31,10 @@ const PAGE = `<!DOCTYPE html>
   .dot { display:inline-block; width:10px; height:10px; border-radius:50%; background:#64748b;
     margin-right:7px; vertical-align:middle; }
   .dot.on { background:#22c55e; } .dot.wait { background:#eab308; } .dot.err { background:#ef4444; }
-  #screenWrap { background:#020617; border:1px solid #334155; border-radius:14px; overflow:hidden;
+  #screenWrap { width:100%; background:#020617; border:1px solid #334155; border-radius:14px; overflow:hidden;
     display:flex; align-items:center; justify-content:center; min-height:140px; touch-action:none; margin-bottom:6px;
     user-select:none; -webkit-user-select:none; position:relative; }
-  #screen { max-width:100%; max-height:78vh; display:none; pointer-events:none; }
+  #screen { width:100%; height:auto; max-height:calc(100vh - 150px); object-fit:contain; display:none; pointer-events:none; }
   #placeholder { color:#64748b; text-align:center; padding:20px 14px; font-size:14px; line-height:1.5; }
   #peerInfo { font-size:13px; color:#94a3b8; margin-top:8px; min-height:17px; }
   #roleInfo { font-size:15px; font-weight:600; margin-top:6px; min-height:20px; }
@@ -63,6 +63,15 @@ const PAGE = `<!DOCTYPE html>
   <div class="sub">Điều khiển trực tiếp điện thoại Android và máy tính Windows ngay trên trang web này, không cần cài thêm gì ở phía điều khiển</div>
 </header>
 <main>
+  <div class="card" id="modeCard">
+    <div class="btns" style="margin-top:0">
+      <button data-mode="phone-phone">📱→📱 Điện thoại điều khiển điện thoại</button>
+      <button data-mode="pc-pc">💻→💻 Máy tính điều khiển máy tính</button>
+      <button data-mode="pc-phone">💻→📱 Máy tính điều khiển điện thoại</button>
+      <button data-mode="phone-pc">📱→💻 Điện thoại điều khiển máy tính</button>
+    </div>
+    <div class="hint" id="modeHint" style="margin-top:6px"></div>
+  </div>
   <div class="card">
     <div class="row">
       <div><label for="code">Mã kết nối (6 số)</label>
@@ -1110,6 +1119,31 @@ const PAGE = `<!DOCTYPE html>
     });
   };
   $("btnBrowse").addEventListener("click", function () { lsRequest(""); });
+
+  // ---- Chọn chế độ điều khiển ----
+  var MODES = {
+    "phone-phone": "Điện thoại kia cài app Điều Khiển Xa, mở chế độ chờ lấy mã. Điện thoại này nhập mã ở dưới để điều khiển, hoặc dùng app bấm mục điều khiển.",
+    "pc-pc": "Máy tính kia chạy chương trình Điều Khiển Xa cho Windows (hoặc chia sẻ màn hình ở mục dưới). Máy tính này nhập mã ở dưới, di chuột và gõ phím trực tiếp.",
+    "pc-phone": "Điện thoại kia cài app, bấm Bắt đầu chia sẻ màn hình và bật trợ năng, lấy mã nhập vào đây. Chạm, vuốt, gõ chữ từ máy tính này.",
+    "phone-pc": "Máy tính kia chạy chương trình Windows, lấy mã nhập vào đây trên điện thoại. Chạm để bấm, kéo để vuốt, nút chuột phải và cuộn ở dưới."
+  };
+  function setMode(mode) {
+    if (!MODES[mode]) mode = "pc-phone";
+    try { localStorage.setItem("dkx_mode", mode); } catch (e) {}
+    $("modeHint").textContent = MODES[mode];
+    document.querySelectorAll("[data-mode]").forEach(function (b) {
+      var on = b.getAttribute("data-mode") === mode;
+      b.style.background = on ? "#2563eb" : "";
+      b.style.borderColor = on ? "#2563eb" : "";
+      b.style.fontWeight = on ? "700" : "";
+    });
+    var hostCard = $("hostCard");
+    if (hostCard) hostCard.style.display = (mode === "pc-pc") ? "" : "none";
+  }
+  document.querySelectorAll("[data-mode]").forEach(function (b) {
+    b.addEventListener("click", function () { setMode(b.getAttribute("data-mode")); });
+  });
+  setMode((function () { try { return localStorage.getItem("dkx_mode"); } catch (e) { return null; } })());
   fetch("/api/version").then(function(r){return r.json();}).then(function(v){
     $("versionInfo").textContent = "Phiên bản mới nhất (đồng bộ tự động): Android " + v.android.versionName + " · Windows " + v.windows.version + ". Trong mỗi app đều có nút/lệnh cập nhật lên bản này.";
   }).catch(function(){ $("versionInfo").textContent = ""; });

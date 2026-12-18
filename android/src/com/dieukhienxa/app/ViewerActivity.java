@@ -189,7 +189,10 @@ public class ViewerActivity extends Activity {
     private Button smallBtn(String s, View.OnClickListener l) {
         Button b = new Button(this);
         b.setText(s);
-        b.setTextSize(13);
+        b.setTextSize(12);
+        b.setMinHeight(0);
+        b.setMinimumHeight(0);
+        b.setPadding(6, 8, 6, 8);
         b.setOnClickListener(l);
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
@@ -211,8 +214,8 @@ public class ViewerActivity extends Activity {
 
         statusView = new TextView(this);
         statusView.setTextColor(Color.WHITE);
-        statusView.setTextSize(14);
-        statusView.setPadding(24, 16, 24, 8);
+        statusView.setTextSize(13);
+        statusView.setPadding(16, 8, 16, 4);
         statusView.setText(invite != null
                 ? "Đang vào bằng link mời một lần (mã " + code + ")…"
                 : "Đang kết nối mã " + code + "…");
@@ -220,9 +223,9 @@ public class ViewerActivity extends Activity {
 
         // Đợt 4 (v9): banner vai trò — chỉ-xem phải hiện thật rõ.
         roleBanner = new TextView(this);
-        roleBanner.setTextSize(16);
+        roleBanner.setTextSize(14);
         roleBanner.setGravity(Gravity.CENTER);
-        roleBanner.setPadding(24, 14, 24, 14);
+        roleBanner.setPadding(16, 6, 16, 6);
         roleBanner.setVisibility(View.GONE);
         root.addView(roleBanner);
 
@@ -268,6 +271,18 @@ public class ViewerActivity extends Activity {
         row2.addView(ctrlBtn("⌫", v -> sendKey("Backspace")));
         root.addView(row2);
 
+        LinearLayout moreBox = new LinearLayout(this);
+        moreBox.setOrientation(LinearLayout.VERTICAL);
+        moreBox.setVisibility(View.GONE);
+        Button moreBtn = smallBtn("Thêm ▾ (file, tiếng, chất lượng, chat…)", v -> {
+            boolean show = moreBox.getVisibility() != View.VISIBLE;
+            moreBox.setVisibility(show ? View.VISIBLE : View.GONE);
+            ((Button) v).setText(show ? "Thu gọn ▴" : "Thêm ▾ (file, tiếng, chất lượng, chat…)");
+        });
+        LinearLayout moreRow = new LinearLayout(this);
+        moreRow.addView(moreBtn);
+        root.addView(moreRow);
+
         LinearLayout row3 = new LinearLayout(this);
         row3.addView(ctrlBtn("📁 Gửi file", v -> pickFile()));
         audioBtn = ctrlBtn("🔊 Bật tiếng", v -> toggleAudio());
@@ -280,7 +295,7 @@ public class ViewerActivity extends Activity {
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         latencyView.setLayoutParams(latP);
         row3.addView(latencyView);
-        root.addView(row3);
+        moreBox.addView(row3);
 
         LinearLayout row4 = new LinearLayout(this);
         qualityBtn = ctrlBtn("Chất lượng: Tự động", v -> cycleQuality());
@@ -291,11 +306,11 @@ public class ViewerActivity extends Activity {
             viewOnlyBtn.setText(viewOnlyOn ? "👁 Chỉ xem: BẬT" : "👁 Chỉ xem: Tắt");
         });
         row4.addView(viewOnlyBtn);
-        lockInputBtn = ctrlBtn("Khóa nhập máy kia: Tắt", v -> {
+        lockInputBtn = ctrlBtn("Khóa nhập: Tắt", v -> {
             lockInputOn = !lockInputOn;
             send("{\"t\":\"lockinput\",\"on\":" + lockInputOn + "}");
             lockInputBtn.setText(lockInputOn
-                    ? "Khóa nhập máy kia: BẬT" : "Khóa nhập máy kia: Tắt");
+                    ? "Khóa nhập máy kia: BẬT" : "Khóa nhập: Tắt");
         });
         row4.addView(lockInputBtn);
         blankBtn = ctrlBtn("Màn hình đen: Tắt", v -> {
@@ -304,16 +319,16 @@ public class ViewerActivity extends Activity {
             blankBtn.setText(blankOn ? "Màn hình đen: BẬT" : "Màn hình đen: Tắt");
         });
         row4.addView(blankBtn);
-        root.addView(row4);
+        moreBox.addView(row4);
 
         LinearLayout row5 = new LinearLayout(this);
         row5.addView(ctrlBtn("🔒 Khóa máy kia", v -> confirmSys("lock",
                 "Khóa màn hình máy kia?")));
-        row5.addView(ctrlBtn("Khởi động lại máy kia", v -> confirmSys("restart",
+        row5.addView(ctrlBtn("Khởi động lại", v -> confirmSys("restart",
                 "Khởi động lại máy kia? Phiên điều khiển sẽ ngắt.")));
         row5.addView(ctrlBtn("Tắt máy kia", v -> confirmSys("shutdown",
                 "Tắt máy kia? Phiên điều khiển sẽ ngắt.")));
-        root.addView(row5);
+        moreBox.addView(row5);
 
         LinearLayout row6 = new LinearLayout(this);
         zoomBtn = smallBtn("🔍 Thu phóng: 1x", v -> resetZoom());
@@ -326,23 +341,23 @@ public class ViewerActivity extends Activity {
         screenBtn.setEnabled(false);
         row6.addView(screenBtn);
         row6.addView(ctrlBtn("🗂 Gửi thư mục", v -> pickFolder()));
-        root.addView(row6);
+        moreBox.addView(row6);
 
         LinearLayout row7 = new LinearLayout(this);
         row7.addView(ctrlBtn("🗂 Duyệt file máy kia", v -> openBrowser()));
-        row7.addView(smallBtn("🖨 In màn hình hiện tại", v -> printFrame()));
-        root.addView(row7);
+        row7.addView(smallBtn("🖨 In màn hình", v -> printFrame()));
+        moreBox.addView(row7);
 
         chatLogView = new TextView(this);
         chatLogView.setTextColor(Color.WHITE);
         chatLogView.setTextSize(13);
-        chatLogView.setPadding(24, 4, 24, 4);
+        chatLogView.setPadding(16, 2, 16, 2);
         ScrollView chatScroll = new ScrollView(this);
         chatScroll.addView(chatLogView);
         LinearLayout.LayoutParams chatP = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 140);
+                LinearLayout.LayoutParams.MATCH_PARENT, 90);
         chatScroll.setLayoutParams(chatP);
-        root.addView(chatScroll);
+        moreBox.addView(chatScroll);
 
         LinearLayout rowChat = new LinearLayout(this);
         chatInput = new EditText(this);
@@ -354,13 +369,14 @@ public class ViewerActivity extends Activity {
         chatInput.setLayoutParams(cp);
         rowChat.addView(chatInput);
         rowChat.addView(smallBtn("💬 Gửi", v -> sendChat()));
-        root.addView(rowChat);
+        moreBox.addView(rowChat);
 
         fileStatusView = new TextView(this);
         fileStatusView.setTextColor(Color.rgb(147, 197, 253));
         fileStatusView.setTextSize(13);
-        fileStatusView.setPadding(24, 4, 24, 12);
-        root.addView(fileStatusView);
+        fileStatusView.setPadding(16, 2, 16, 6);
+        moreBox.addView(fileStatusView);
+        root.addView(moreBox);
 
         setContentView(root);
     }

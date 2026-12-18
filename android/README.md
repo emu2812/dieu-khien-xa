@@ -146,3 +146,7 @@ thì ký bằng khóa cố định để cài đè bản cũ; không có secret 
   đang hiển thị qua PrintManager của Android (chọn máy in/lưu PDF như
   in tài liệu thường; chỉ-xem cũng in được). Chia sẻ máy in thật
   (driver) không làm được trên Android không root.
+
+## Giao diện gọn + chọn chế độ (9.1)
+- Đầu màn hình chính có 4 nút chế độ: Điện thoại → Điện thoại, Máy tính → Máy tính, Máy tính → Điện thoại, Điện thoại → Máy tính. Chọn chế độ nào chỉ hiện phần liên quan kèm hướng dẫn ngắn; app nhớ chế độ đã chọn.
+- Phần phụ (QR/link, mã cố định & hỏi chấp nhận, gửi file/link mời/lịch sử/chạy nền, danh bạ, Wake-on-LAN) thu vào mục bấm mới mở. Màn hình điều khiển: hàng nút chính hiện ngay, phần còn lại sau nút "Thêm".
