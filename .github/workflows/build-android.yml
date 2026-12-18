@@ -60,7 +60,7 @@ jobs:
             build/res.zip
 
           javac -encoding UTF-8 -source 8 -target 8 \
-            -bootclasspath "$AJAR" -cp "$AJAR" \
+            -cp "$AJAR" \
             -d build/classes $(find src build/gen -name '*.java')
 
           (cd build/classes && jar cf ../classes.jar .)

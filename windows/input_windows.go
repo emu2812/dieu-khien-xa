@@ -145,7 +145,7 @@ func doButton(b string) {
 	case "scrollup":
 		sendMouse(0, 0, wheelDelta, mouseWheel)
 	case "scrolldown":
-		sendMouse(0, 0, uint32(int32(-wheelDelta)), mouseWheel)
+		sendMouse(0, 0, 0xFFFFFF88, mouseWheel) // -120
 	case "back": // nút Back của điện thoại -> Back trình duyệt trên PC
 		pressVK(0xA6) // VK_BROWSER_BACK
 	case "home": // -> phím Windows
