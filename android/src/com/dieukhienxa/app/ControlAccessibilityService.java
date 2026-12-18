@@ -226,7 +226,7 @@ public class ControlAccessibilityService extends AccessibilityService {
                 boolean done = false;
                 if (node != null) {
                     if (android.os.Build.VERSION.SDK_INT >= 30) {
-                        done = node.performAction(AccessibilityNodeInfo.ACTION_IME_ENTER);
+                        done = node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.getId());
                     }
                     node.recycle();
                 }
