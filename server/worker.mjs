@@ -55,16 +55,16 @@ const PAGE = `<!DOCTYPE html>
 <body>
 <header>
   <h1>Điều Khiển Xa</h1>
-  <div class="sub">Điều khiển điện thoại Android và máy tính Windows từ xa, hai chiều</div>
+  <div class="sub">Điều khiển trực tiếp điện thoại Android và máy tính Windows ngay trên trang web này, không cần cài thêm gì ở phía điều khiển</div>
 </header>
 <main>
   <div class="card">
     <div class="row">
       <div><label for="code">Mã kết nối (6 số)</label>
         <input id="code" type="tel" inputmode="numeric" maxlength="6" placeholder="000000" autocomplete="off"></div>
-      <div><label for="pass">Mật khẩu (4 số)</label>
+      <div><label for="pass">Mật khẩu (4-8 số)</label>
         <input id="pass" type="tel" inputmode="numeric" maxlength="8" placeholder="0000" autocomplete="off"></div>
-      <button id="btnConnect" class="primary">Kết nối</button>
+      <button id="btnConnect" class="primary">Kết nối và điều khiển</button>
       <button id="btnDisconnect" class="danger" disabled>Ngắt</button>
     </div>
     <div id="status"><span class="dot" id="dot"></span><span id="statusText">Chưa kết nối. Mở app trên máy cần điều khiển, lấy mã và mật khẩu rồi nhập vào đây.</span></div>
@@ -114,7 +114,8 @@ const PAGE = `<!DOCTYPE html>
       <a href="/tai-android">Tải app Android (APK)</a>
       <a href="/tai-windows">Tải app Windows (EXE)</a>
     </div>
-    <div class="hint" style="margin-top:10px">Cài app trên điện thoại hoặc máy tính cần điều khiển, mở chế độ chờ kết nối để lấy mã 6 số và mật khẩu 4 số, rồi nhập ở trên. Trang web này dùng để điều khiển; app cài trên máy kia mới là phía được điều khiển.</div>
+    <div class="hint" id="versionInfo" style="margin-top:10px">Đang kiểm tra phiên bản mới nhất…</div>
+    <div class="hint" style="margin-top:6px">Cài app trên điện thoại hoặc máy tính cần điều khiển, mở chế độ chờ kết nối để lấy mã 6 số và mật khẩu 4 số, rồi nhập ở trên. Trang web này dùng để điều khiển; app cài trên máy kia mới là phía được điều khiển.</div>
   </div>
 </main>
 <script>
@@ -556,6 +557,9 @@ const PAGE = `<!DOCTYPE html>
     src.start(audioNext);
     audioNext += audioBuf.duration;
   }
+  fetch("/api/version").then(function(r){return r.json();}).then(function(v){
+    $("versionInfo").textContent = "Phiên bản mới nhất (đồng bộ tự động): Android " + v.android.versionName + " · Windows " + v.windows.version + ". Trong mỗi app đều có nút/lệnh cập nhật lên bản này.";
+  }).catch(function(){ $("versionInfo").textContent = ""; });
 })();
 </script>
 </body>
@@ -717,6 +721,16 @@ export default {
           "Cache-Control": "no-store",
         },
       });
+    }
+    if (url.pathname === "/api/version") {
+      try {
+        const r = await fetch("https://raw.githubusercontent.com/emu2812/dieu-khien-xa/main/version.json", { cf: { cacheTtl: 60 } });
+        if (r.ok) {
+          return new Response(await r.text(), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+        }
+      } catch (e) {}
+      return new Response(JSON.stringify({ android: { versionCode: 0, versionName: "?", url: "/tai-android" }, windows: { version: "?", url: "/tai-windows" } }),
+        { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
     }
     if (url.pathname === "/tai-android") {
       return Response.redirect("https://raw.githubusercontent.com/emu2812/dieu-khien-xa/main/android/dist/dieu-khien-xa.apk", 302);

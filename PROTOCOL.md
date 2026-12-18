@@ -54,3 +54,9 @@ Server relay binary cả hai chiều, chặn message >4MB.
 ## Bổ sung v4: chạy nền (18/12/2026)
 - Android host: foreground service thường trực + thông báo hiện mã kết nối, giữ kết nối khi đóng app/tắt màn hình, tự kết nối lại, xin miễn tối ưu pin; khởi động lại điện thoại thì thông báo nhắc mở app xác nhận chia sẻ màn hình (Android bắt buộc).
 - Windows: chạy ẩn ở khay hệ thống (system tray), menu chuột phải: xem mã, đổi mã cố định, bật/tắt tự chạy, thoát; tự chạy khi đăng nhập ở chế độ ẩn; vẫn giữ chế độ console khi mở kèm tham số.
+
+## Bổ sung v5: đồng bộ phiên bản + nút cập nhật (18/12/2026)
+- Máy chủ có GET /api/version trả phiên bản mới nhất Android/Windows + link tải, lấy từ version.json trong kho mã (đồng bộ mỗi lần phát hành).
+- Trang web hiện phiên bản mới nhất + nút tải bản mới cho điện thoại/máy tính.
+- App Android có nút "Kiểm tra cập nhật": so versionCode, có bản mới thì tải APK và mở trình cài đặt.
+- Windows có lệnh console "capnhat" và tự kiểm tra khi mở: có bản mới thì tải exe mới, tự thay thế và khởi động lại.
