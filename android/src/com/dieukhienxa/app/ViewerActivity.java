@@ -25,7 +25,9 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
+import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.ListView;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -34,6 +36,11 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
@@ -88,6 +95,15 @@ public class ViewerActivity extends Activity {
     private volatile int remoteScreens = 1;
     private int currentScreen = 0;
     private volatile boolean viewOnlyOn, lockInputOn, blankOn;
+    // Đợt 3 (v8): duyệt file máy kia
+    private AlertDialog browseDialog;
+    private ListView browseList;
+    private TextView browsePathView;
+    private Button browseParentBtn;
+    private String browsePath = "";
+    private boolean browseAtRoot = true;
+    private final List<String> browseNames = new ArrayList<>();
+    private final List<Boolean> browseDirs = new ArrayList<>();
     private int qualityIdx = 1; // 0 smooth, 1 auto, 2 sharp
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final Runnable pingLoop = new Runnable() {
@@ -269,6 +285,10 @@ public class ViewerActivity extends Activity {
         row6.addView(smallBtn("🗂 Gửi thư mục", v -> pickFolder()));
         root.addView(row6);
 
+        LinearLayout row7 = new LinearLayout(this);
+        row7.addView(smallBtn("🗂 Duyệt file máy kia", v -> openBrowser()));
+        root.addView(row7);
+
         chatLogView = new TextView(this);
         chatLogView.setTextColor(Color.WHITE);
         chatLogView.setTextSize(13);
@@ -322,6 +342,7 @@ public class ViewerActivity extends Activity {
                         if (!stopping) setStatus(reason + " — tự kết nối lại…");
                     }
                 });
+                ws.setEncryption(code, pass);
                 try {
                     ws.connect();
                     backoff = 2000;
@@ -344,6 +365,7 @@ public class ViewerActivity extends Activity {
             case "peer":
                 peerOn = Json.bool(json, "on");
                 if (!peerOn) {
+                    if (ws != null) ws.resetEncryption();
                     stopAudioPlayback();
                     stopMic();
                     if (fileTransfer != null) fileTransfer.cancelAll();
@@ -368,6 +390,7 @@ public class ViewerActivity extends Activity {
                 remoteH = (int) Json.num(json, "h", 0);
                 String name = Json.str(json, "name");
                 remoteAudio = Json.bool(json, "audio");
+                if (Json.bool(json, "enc") && ws != null) ws.sendEncOnAndEnable();
                 remoteScreens = Math.max(1, (int) Json.num(json, "screens", 1));
                 if (currentScreen >= remoteScreens) currentScreen = 0;
                 ui.post(this::updateScreenBtn);
@@ -376,6 +399,9 @@ public class ViewerActivity extends Activity {
                         + (remoteAudio ? "" : " — máy kia không phát được tiếng"));
                 break;
             }
+            case "ls-result":
+                showLsResult(json);
+                break;
             case "clip": {
                 String clip = Json.str(json, "s");
                 if (clip != null && clipboardSync != null) clipboardSync.receive(clip);
@@ -422,6 +448,133 @@ public class ViewerActivity extends Activity {
             default:
                 break;
         }
+    }
+
+    // ---------- Duyệt file máy kia (v8) ----------
+    private void openBrowser() {
+        if (!peerOn) {
+            Toast.makeText(this, "Chưa kết nối máy kia", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (browseDialog == null) {
+            LinearLayout box = new LinearLayout(this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setPadding(32, 16, 32, 16);
+            browsePathView = new TextView(this);
+            browsePathView.setTextSize(13);
+            box.addView(browsePathView);
+            browseParentBtn = new Button(this);
+            browseParentBtn.setText("⬆ Thư mục cha");
+            browseParentBtn.setOnClickListener(v -> {
+                String parent = parentPath(browsePath);
+                if (parent != null) requestLs(parent);
+            });
+            box.addView(browseParentBtn);
+            browseList = new ListView(this);
+            browseList.setOnItemClickListener((parent, view, pos, id) -> {
+                if (pos < 0 || pos >= browseNames.size()) return;
+                String child = joinPath(browsePath, browseNames.get(pos));
+                if (browseDirs.get(pos)) {
+                    requestLs(child);
+                } else {
+                    send("{\"t\":\"getfile\",\"path\":\""
+                            + Json.esc(child) + "\"}");
+                    fileStatusView.setText("Đang tải về: " + browseNames.get(pos));
+                    Toast.makeText(this, "Đang tải về " + browseNames.get(pos),
+                            Toast.LENGTH_SHORT).show();
+                }
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, 900);
+            box.addView(browseList, lp);
+            browseDialog = new AlertDialog.Builder(this)
+                    .setTitle("🗂 File trên máy kia")
+                    .setView(box)
+                    .setNegativeButton("Đóng", null)
+                    .create();
+        }
+        browseDialog.show();
+        browsePathView.setText("Đang tải danh sách…");
+        requestLs(browsePath);
+        ui.postDelayed(() -> {
+            if (browseDialog != null && browseDialog.isShowing()
+                    && browsePathView.getText().toString()
+                            .startsWith("Đang tải danh sách")) {
+                browsePathView.setText("Máy kia chưa trả danh sách — "
+                        + "có thể app máy kia còn bản cũ chưa hỗ trợ duyệt file.");
+            }
+        }, 6000);
+    }
+
+    private void requestLs(String path) {
+        send("{\"t\":\"ls\",\"path\":\""
+                + Json.esc(path == null ? "" : path) + "\"}");
+    }
+
+    private static String joinPath(String dir, String name) {
+        if (dir == null || dir.isEmpty()) return name;
+        return dir.endsWith("/") || dir.endsWith("\\") ? dir + name : dir + "/" + name;
+    }
+
+    private static String parentPath(String path) {
+        if (path == null || path.isEmpty()) return null;
+        String p = path.replace('\\', '/');
+        while (p.length() > 1 && p.endsWith("/")) p = p.substring(0, p.length() - 1);
+        int i = p.lastIndexOf('/');
+        if (i < 0) return null;
+        if (i == 0) return "/";
+        // Đường dẫn Windows dạng C:/... : cha của C:/X là C:/
+        if (i == 2 && p.charAt(1) == ':') return p.substring(0, 3);
+        return p.substring(0, i);
+    }
+
+    private void showLsResult(String json) {
+        ui.post(() -> {
+            try {
+                JSONObject o = new JSONObject(json);
+                browsePath = o.optString("path", "");
+                browseAtRoot = o.optBoolean("root", false);
+                String err = o.optString("err", "");
+                browseNames.clear();
+                browseDirs.clear();
+                List<String> labels = new ArrayList<>();
+                JSONArray items = o.optJSONArray("items");
+                if (items != null) {
+                    for (int i = 0; i < items.length(); i++) {
+                        JSONObject it = items.getJSONObject(i);
+                        String name = it.optString("name", "");
+                        boolean dir = it.optBoolean("dir", false);
+                        long size = it.optLong("size", 0);
+                        browseNames.add(name);
+                        browseDirs.add(dir);
+                        labels.add(dir ? "📁 " + name
+                                : "📄 " + name + "  (" + humanSize(size) + ")");
+                    }
+                }
+                if (browseDialog != null && browseDialog.isShowing()) {
+                    browsePathView.setText((browsePath.isEmpty() ? "(mặc định)" : browsePath)
+                            + (err.isEmpty() ? "" : "\n⚠ " + err)
+                            + (labels.isEmpty() && err.isEmpty() ? "\n(thư mục trống)" : ""));
+                    browseParentBtn.setEnabled(!browseAtRoot
+                            && parentPath(browsePath) != null);
+                    browseList.setAdapter(new ArrayAdapter<>(this,
+                            android.R.layout.simple_list_item_1, labels));
+                }
+            } catch (Exception e) {
+                if (browsePathView != null) {
+                    browsePathView.setText("Không đọc được danh sách file máy kia");
+                }
+            }
+        });
+    }
+
+    private static String humanSize(long n) {
+        if (n < 1024) return n + " B";
+        if (n < 1024 * 1024) return String.format(Locale.US, "%.1f KB", n / 1024.0);
+        if (n < 1024L * 1024 * 1024) {
+            return String.format(Locale.US, "%.1f MB", n / 1048576.0);
+        }
+        return String.format(Locale.US, "%.2f GB", n / 1073741824.0);
     }
 
     private void handleBinary(byte[] data) {

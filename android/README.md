@@ -98,3 +98,22 @@ thì ký bằng khóa cố định để cài đè bản cũ; không có secret 
   lúc cũng được, gửi tuần tự.
 - **Chọn màn hình**: máy kia nhiều màn hình (`info.screens > 1`) thì nút
   Màn hình xoay vòng gửi `{"t":"screen","i":n}`; điện thoại báo 1 màn hình.
+
+## Đợt 3 (v8, versionCode 9)
+- **Mã hóa đầu-cuối AES-256-GCM**: khóa SHA-256("dkx1:"+mã+":"+mật khẩu).
+  Host báo `enc:true` trong `info`, viewer gửi `enc-on`, từ đó mọi tin
+  ngang hàng (hình, file, tiếng, micro, điều khiển, chat, clipboard) đều
+  bọc: text `{"t":"enc","d":base64(nonce12+ciphertext)}`, binary
+  `0xEE+nonce12+ciphertext`. Máy kia cũ không hiểu `enc-on` thì giữ
+  nguyên không mã hóa. Ping/pong với máy chủ giữ dạng thường. Máy kia
+  ngắt thì tắt mã hóa, phiên sau bắt tay lại.
+- **Quản lý file từ xa**: phía điều khiển bấm "Duyệt file máy kia" xem
+  danh sách thư mục (mặc định Downloads/bộ nhớ trong), bấm thư mục vào
+  trong, nút thư mục cha quay lại, bấm file tải về qua truyền file
+  thường. Phía điện thoại bị điều khiển chỉ cho duyệt/tải trong bộ nhớ
+  trong, Downloads công cộng và thư mục của app; đường dẫn thoát ra
+  ngoài vùng bị chặn theo canonical path. Android 11+ có thể chặn đọc
+  thư mục công cộng bằng đường dẫn file, khi đó app báo không đọc được.
+- **Wake-on-LAN**: mục C ở màn hình chính, nhập địa chỉ MAC (app nhớ
+  lại), bấm Đánh thức gửi magic packet UDP broadcast cổng 9 ba lần.
+  Cần cùng mạng LAN và máy tính đã bật Wake-on-LAN.

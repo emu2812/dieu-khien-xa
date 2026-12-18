@@ -51,6 +51,7 @@ type controlMsg struct {
 	I    int    `json:"i"`
 	Have int64  `json:"have"`
 	Offset int64 `json:"offset"`
+	Path string `json:"path"`
 }
 
 // sendQueue chứa đường dẫn file chờ gửi sang viewer (kéo thả lên exe
@@ -177,6 +178,7 @@ func main() {
 	fmt.Println("  hoặc máy tính kia để điều khiển máy này.")
 	fmt.Println("  Gửi file sang máy kia: kéo file thả lên file")
 	fmt.Println("  chương trình này, hoặc gõ: gui <đường dẫn file>")
+	fmt.Println("  Mã hóa đầu-cuối: sẵn sàng, tự bật khi máy điều khiển hỗ trợ.")
 	fmt.Println("  Gõ help để xem mọi lệnh. Gõ nen để ẩn cửa sổ, chạy nền.")
 	fmt.Println("  Nhấn Ctrl+C để dừng.")
 	fmt.Println("----------------------------------------------")
@@ -248,6 +250,7 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 	if err != nil {
 		return err
 	}
+	ws.setEncCredentials(code, pass)
 	defer ws.conn.Close()
 	credMu.Lock()
 	activeWS = ws
@@ -385,6 +388,7 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 			}
 			switch cm.T {
 			case "peer":
+				ws.encOn.Store(false) // phiên xem mới: bắt tay mã hóa lại từ đầu
 				if cm.On {
 					logSession("Máy điều khiển đã kết nối vào (mã %s)", code)
 					acceptPeer := func() {
@@ -394,7 +398,7 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 						w, h := screenSize()
 						info, _ := json.Marshal(map[string]any{
 							"t": "info", "w": w, "h": h, "name": name, "kind": "pc",
-							"audio": audioAvailable,
+							"audio": audioAvailable, "enc": true,
 							"screens": screenCount(), "screen": int(selectedScreen.Load()),
 						})
 						_ = ws.writeText(string(info))
@@ -427,6 +431,17 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 					resolveAccept(false)
 					logSession("Máy điều khiển đã ngắt kết nối")
 					fmt.Println("Người điều khiển đã ngắt kết nối. Đang chờ kết nối...")
+				}
+			case "enc-on":
+				fmt.Println("Mã hóa đầu-cuối: ĐÃ BẬT (AES-256-GCM). Hình, file, tiếng và điều khiển đều được mã hóa.")
+				logSession("Mã hóa đầu-cuối đã bật")
+			case "ls":
+				if peerOn.Load() {
+					handleListDir(ws, cm.Path)
+				}
+			case "getfile":
+				if peerOn.Load() {
+					handleGetFile(cm.Path)
 				}
 			case "err":
 				fmt.Println("Máy chủ báo lỗi:", cm.M)
@@ -464,7 +479,7 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 					fmt.Printf("Máy điều khiển chọn màn hình %d/%d (%dx%d).\n", idx+1, screenCount(), w, h)
 					info, _ := json.Marshal(map[string]any{
 						"t": "info", "w": w, "h": h, "name": name, "kind": "pc",
-						"audio": audioAvailable,
+						"audio": audioAvailable, "enc": true,
 						"screens": screenCount(), "screen": idx,
 					})
 					_ = ws.writeText(string(info))

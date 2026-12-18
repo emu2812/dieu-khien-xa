@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
+import android.net.wifi.WifiManager;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.ClipData;
@@ -39,7 +40,10 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
 import java.net.HttpURLConnection;
+import java.net.InetAddress;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
@@ -66,6 +70,8 @@ public class MainActivity extends Activity {
     private TextView qrLinkView, hostChatLog;
     private LinearLayout acceptRow, hostChatBox, addressBox;
     private EditText hostChatInput, addrNameInput;
+    private EditText wolMacInput;
+    private TextView wolStatus;
     private String lastQrKey = "";
     private String lastChatShown = "\u0000";
     private LinearLayout fixedBox;
@@ -79,6 +85,7 @@ public class MainActivity extends Activity {
     private static final String KEY_FIXED_PASS = "fixed_pass";
     private static final String KEY_ASK_ACCEPT = "ask_accept";
     private static final String KEY_ADDRESS_BOOK = "address_book";
+    private static final String KEY_WOL_MAC = "wol_mac";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -485,6 +492,23 @@ public class MainActivity extends Activity {
         root.addView(addressBox, lp(8));
         rebuildAddressBook();
 
+        // ---- Wake-on-LAN (v8) ----
+        root.addView(label("C. Đánh thức máy tính (Wake-on-LAN)", 19, true), lp(64));
+        root.addView(label("Nhập địa chỉ MAC của máy tính (xem trong cài đặt mạng "
+                + "của máy đó), điện thoại và máy tính cần cùng mạng Wi-Fi/LAN, "
+                + "máy tính đã bật Wake-on-LAN trong BIOS/cài đặt card mạng.",
+                13, false), lp(8));
+        wolMacInput = new EditText(this);
+        wolMacInput.setHint("Địa chỉ MAC, ví dụ AA:BB:CC:DD:EE:FF");
+        wolMacInput.setTextSize(18);
+        wolMacInput.setText(prefs().getString(KEY_WOL_MAC, ""));
+        root.addView(wolMacInput, lp(12));
+        Button wolBtn = button("⚡ Đánh thức máy tính");
+        wolBtn.setOnClickListener(v -> wakeOnLan());
+        root.addView(wolBtn, lp(12));
+        wolStatus = label("", 14, false);
+        root.addView(wolStatus, lp(8));
+
         setContentView(scroll);
     }
 
@@ -616,6 +640,59 @@ public class MainActivity extends Activity {
             row.addView(del);
             addressBox.addView(row, lp(6));
         }
+    }
+
+    // ---------- Wake-on-LAN (v8) ----------
+    private void wakeOnLan() {
+        String raw = wolMacInput.getText().toString().trim();
+        String hex = raw.replace(":", "").replace("-", "")
+                .replace(".", "").replace(" ", "");
+        if (!hex.matches("[0-9a-fA-F]{12}")) {
+            toast("Địa chỉ MAC phải gồm 12 ký tự hex, ví dụ AA:BB:CC:DD:EE:FF");
+            wolMacInput.requestFocus();
+            return;
+        }
+        prefs().edit().putString(KEY_WOL_MAC, raw).apply();
+        byte[] mac = new byte[6];
+        for (int i = 0; i < 6; i++) {
+            mac[i] = (byte) Integer.parseInt(hex.substring(i * 2, i * 2 + 2), 16);
+        }
+        wolStatus.setText("Đang gửi gói đánh thức tới " + raw + "…");
+        new Thread(() -> {
+            WifiManager.MulticastLock lock = null;
+            try {
+                try {
+                    WifiManager wifi = (WifiManager) getApplicationContext()
+                            .getSystemService(Context.WIFI_SERVICE);
+                    if (wifi != null) {
+                        lock = wifi.createMulticastLock("dkx-wol");
+                        lock.setReferenceCounted(false);
+                        lock.acquire();
+                    }
+                } catch (Exception ignored) { }
+                byte[] packet = new byte[102];
+                for (int i = 0; i < 6; i++) packet[i] = (byte) 0xFF;
+                for (int i = 6; i < 102; i++) packet[i] = mac[(i - 6) % 6];
+                InetAddress broadcast = InetAddress.getByName("255.255.255.255");
+                try (DatagramSocket socket = new DatagramSocket()) {
+                    socket.setBroadcast(true);
+                    DatagramPacket dp = new DatagramPacket(
+                            packet, packet.length, broadcast, 9);
+                    for (int i = 0; i < 3; i++) {
+                        socket.send(dp);
+                        Thread.sleep(150);
+                    }
+                }
+                ui.post(() -> wolStatus.setText("Đã gửi gói đánh thức tới " + raw
+                        + ". Chờ máy tính khởi động rồi kết nối như thường."));
+            } catch (Exception e) {
+                ui.post(() -> wolStatus.setText(
+                        "Gửi gói đánh thức thất bại: " + e.getMessage()));
+            } finally {
+                try { if (lock != null && lock.isHeld()) lock.release(); }
+                catch (Exception ignored) { }
+            }
+        }, "dkx-wol").start();
     }
 
     private void startHost() {

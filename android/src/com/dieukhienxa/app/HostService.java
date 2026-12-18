@@ -36,7 +36,14 @@ import android.util.DisplayMetrics;
 import android.widget.Toast;
 import android.view.WindowManager;
 
+import android.os.Environment;
+
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.List;
 import java.nio.ByteBuffer;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
@@ -384,6 +391,7 @@ public class HostService extends Service {
                         if (!stopping) status = reason + " — đang kết nối lại…";
                     }
                 });
+                ws.setEncryption(code, pass);
                 try {
                     ws.connect(); // blocks until closed
                     backoff = 2000;
@@ -409,7 +417,7 @@ public class HostService extends Service {
         sendJson("{\"t\":\"info\",\"w\":" + screenW + ",\"h\":" + screenH
                 + ",\"name\":\"" + Json.esc(Build.MODEL)
                 + "\",\"kind\":\"phone\",\"audio\":" + audioCapable()
-                + ",\"screens\":1}");
+                + ",\"screens\":1,\"enc\":true}");
     }
 
     private boolean askAcceptEnabled() {
@@ -466,6 +474,7 @@ public class HostService extends Service {
                     peerApproved = false;
                     pendingAccept = false;
                     viewOnly = false;
+                    if (ws != null) ws.resetEncryption();
                     if (blankOn) {
                         blankOn = false;
                         ControlAccessibilityService svc = ControlAccessibilityService.get();
@@ -580,6 +589,12 @@ public class HostService extends Service {
                 }
                 break;
             }
+            case "ls":
+                if (peerApproved && !viewOnly) sendLsResult(Json.str(json, "path"));
+                break;
+            case "getfile":
+                if (peerApproved && !viewOnly) sendRemoteFile(Json.str(json, "path"));
+                break;
             case "file-begin":
             case "file-end":
             case "file-cancel":
@@ -598,6 +613,122 @@ public class HostService extends Service {
                 if (peerApproved && !viewOnly) executeControl(t, json);
                 break;
         }
+    }
+
+    // ---------- Quản lý file từ xa (v8) ----------
+    // Vùng cho phép duyệt/tải: bộ nhớ trong, Downloads công cộng, thư mục app.
+    // Đường dẫn ngoài vùng (kể cả .. thoát ra) đều bị chặn theo canonical path.
+    private List<File> allowedRoots() {
+        List<File> roots = new ArrayList<>();
+        try {
+            File dl = Environment.getExternalStoragePublicDirectory(
+                    Environment.DIRECTORY_DOWNLOADS);
+            if (dl != null) roots.add(dl);
+        } catch (Exception ignored) { }
+        try {
+            File ext = Environment.getExternalStorageDirectory();
+            if (ext != null) roots.add(ext);
+        } catch (Exception ignored) { }
+        try {
+            File appExt = getExternalFilesDir(null);
+            if (appExt != null) roots.add(appExt);
+        } catch (Exception ignored) { }
+        roots.add(getFilesDir());
+        return roots;
+    }
+
+    private File resolveAllowed(String path) {
+        try {
+            if (path == null || path.trim().isEmpty()) {
+                File firstReadable = null;
+                for (File root : allowedRoots()) {
+                    if (root == null || !root.isDirectory()) continue;
+                    File[] kids = root.listFiles();
+                    if (kids == null) continue;
+                    if (firstReadable == null) firstReadable = root;
+                    if (kids.length > 0) return root.getCanonicalFile();
+                }
+                if (firstReadable != null) return firstReadable.getCanonicalFile();
+                return getFilesDir().getCanonicalFile();
+            }
+            File target = new File(path).getCanonicalFile();
+            for (File root : allowedRoots()) {
+                if (root == null) continue;
+                String rp = root.getCanonicalPath();
+                String tp = target.getPath();
+                if (tp.equals(rp) || tp.startsWith(rp + File.separator)) return target;
+            }
+            return null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** true khi thư mục cha nằm ngoài vùng cho phép (không lên nữa được). */
+    private boolean isAllowedRoot(File dir) {
+        try {
+            File parent = dir.getCanonicalFile().getParentFile();
+            if (parent == null) return true;
+            String pp = parent.getCanonicalPath();
+            for (File root : allowedRoots()) {
+                if (root == null) continue;
+                String rp = root.getCanonicalPath();
+                if (pp.equals(rp) || pp.startsWith(rp + File.separator)) return false;
+            }
+            return true;
+        } catch (Exception e) {
+            return true;
+        }
+    }
+
+    private void sendLsResult(String path) {
+        new Thread(() -> {
+            File dir = resolveAllowed(path);
+            if (dir == null || !dir.isDirectory()) {
+                sendJson("{\"t\":\"ls-result\",\"path\":\""
+                        + Json.esc(path == null ? "" : path)
+                        + "\",\"items\":[],\"err\":\""
+                        + "Thư mục không tồn tại hoặc ngoài vùng cho phép\"}");
+                return;
+            }
+            File[] children = dir.listFiles();
+            StringBuilder sb = new StringBuilder();
+            sb.append("{\"t\":\"ls-result\",\"path\":\"")
+                    .append(Json.esc(dir.getPath()))
+                    .append("\",\"root\":").append(isAllowedRoot(dir))
+                    .append(",\"items\":[");
+            if (children == null) {
+                sb.append("],\"err\":\"Không đọc được thư mục này "
+                        + "(Android chặn quyền bộ nhớ)\"}");
+                sendJson(sb.toString());
+                return;
+            }
+            Arrays.sort(children, Comparator
+                    .comparing((File f) -> !f.isDirectory())
+                    .thenComparing(f -> f.getName().toLowerCase()));
+            boolean first = true;
+            for (File f : children) {
+                if (!first) sb.append(',');
+                first = false;
+                sb.append("{\"name\":\"").append(Json.esc(f.getName()))
+                        .append("\",\"dir\":").append(f.isDirectory())
+                        .append(",\"size\":")
+                        .append(f.isDirectory() ? 0 : f.length())
+                        .append('}');
+            }
+            sb.append("]}");
+            sendJson(sb.toString());
+        }, "dkx-ls").start();
+    }
+
+    private void sendRemoteFile(String path) {
+        File f = resolveAllowed(path);
+        if (f == null || !f.isFile() || fileTransfer == null) {
+            systemChat("Không tải được file yêu cầu: không tồn tại "
+                    + "hoặc ngoài vùng cho phép.");
+            return;
+        }
+        fileTransfer.sendLocalFile(f);
     }
 
     private void executeControl(String t, String json) {

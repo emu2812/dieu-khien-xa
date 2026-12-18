@@ -8,8 +8,14 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicBoolean;
+
+import javax.crypto.Cipher;
+import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
 
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
@@ -35,6 +41,11 @@ public final class WsClient {
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final Object sendLock = new Object();
 
+    // Mã hóa đầu-cuối AES-256-GCM (v8): khóa SHA-256("dkx1:"+code+":"+pass).
+    // Chỉ bật sau bắt tay enc/enc-on; ping/pong với máy chủ giữ nguyên dạng thường.
+    private volatile SecretKeySpec encKey;
+    private final AtomicBoolean encActive = new AtomicBoolean(false);
+
     private Socket socket;
     private InputStream in;
     private OutputStream out;
@@ -44,6 +55,64 @@ public final class WsClient {
         this.host = host;
         this.path = path;
         this.listener = listener;
+    }
+
+    /** Đặt khóa mã hóa suy từ mã kết nối + mật khẩu (chưa bật cho tới bắt tay). */
+    public void setEncryption(String code, String pass) {
+        try {
+            byte[] hash = MessageDigest.getInstance("SHA-256").digest(
+                    ("dkx1:" + code + ":" + pass).getBytes(StandardCharsets.UTF_8));
+            encKey = new SecretKeySpec(hash, "AES");
+        } catch (Exception e) {
+            encKey = null;
+        }
+    }
+
+    public boolean encryptionActive() { return encActive.get(); }
+
+    /** Viewer: gửi enc-on dạng thường rồi bật mã hóa cho mọi tin sau đó. */
+    public void sendEncOnAndEnable() {
+        if (encKey == null) return;
+        synchronized (sendLock) {
+            sendFrameLocked(0x1, "{\"t\":\"enc-on\"}".getBytes(StandardCharsets.UTF_8));
+            encActive.set(true);
+        }
+    }
+
+    /** Máy kia ngắt: tắt mã hóa để phiên sau bắt tay lại từ đầu. */
+    public void resetEncryption() { encActive.set(false); }
+
+    private byte[] encCrypt(int mode, byte[] nonce, byte[] data) throws Exception {
+        Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+        c.init(mode, encKey, new GCMParameterSpec(128, nonce));
+        return c.doFinal(data);
+    }
+
+    /** Bọc nonce12+ciphertext; null nếu lỗi (khi đó bỏ tin, không gửi thường). */
+    private byte[] encryptPayload(byte[] plain) {
+        if (encKey == null) return null;
+        try {
+            byte[] nonce = new byte[12];
+            random.nextBytes(nonce);
+            byte[] ct = encCrypt(Cipher.ENCRYPT_MODE, nonce, plain);
+            byte[] out = new byte[12 + ct.length];
+            System.arraycopy(nonce, 0, out, 0, 12);
+            System.arraycopy(ct, 0, out, 12, ct.length);
+            return out;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private byte[] decryptPayload(byte[] nonceAndCt) {
+        if (encKey == null || nonceAndCt == null || nonceAndCt.length <= 12) return null;
+        try {
+            byte[] nonce = Arrays.copyOfRange(nonceAndCt, 0, 12);
+            byte[] ct = Arrays.copyOfRange(nonceAndCt, 12, nonceAndCt.length);
+            return encCrypt(Cipher.DECRYPT_MODE, nonce, ct);
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     /** Blocking connect + handshake; call from a background thread. */
@@ -115,16 +184,42 @@ public final class WsClient {
     }
 
     public void sendText(String text) {
+        // ping giữ dạng thường cho máy chủ; mọi tin ngang hàng còn lại mã hóa khi đã bật.
+        if (encActive.get() && !"ping".equals(Json.str(text, "t"))) {
+            byte[] wrapped = encryptPayload(text.getBytes(StandardCharsets.UTF_8));
+            if (wrapped != null) {
+                sendFrame(0x1, ("{\"t\":\"enc\",\"d\":\""
+                        + Base64.encodeToString(wrapped, Base64.NO_WRAP) + "\"}")
+                        .getBytes(StandardCharsets.UTF_8));
+            }
+            return; // đã bật mã hóa mà mã hóa lỗi: bỏ tin, không rò dạng thường
+        }
         sendFrame(0x1, text.getBytes(StandardCharsets.UTF_8));
     }
 
     public void sendBinary(byte[] data) {
+        if (encActive.get()) {
+            byte[] wrapped = encryptPayload(data);
+            if (wrapped != null) {
+                byte[] msg = new byte[wrapped.length + 1];
+                msg[0] = (byte) 0xEE;
+                System.arraycopy(wrapped, 0, msg, 1, wrapped.length);
+                sendFrame(0x2, msg);
+            }
+            return;
+        }
         sendFrame(0x2, data);
     }
 
     private void sendFrame(int opcode, byte[] payload) {
-        if (closed.get() || out == null) return;
         synchronized (sendLock) {
+            sendFrameLocked(opcode, payload);
+        }
+    }
+
+    private void sendFrameLocked(int opcode, byte[] payload) {
+        if (closed.get() || out == null) return;
+        {
             try {
                 ByteArrayOutputStream frame = new ByteArrayOutputStream(payload.length + 14);
                 frame.write(0x80 | opcode);
@@ -222,8 +317,34 @@ public final class WsClient {
 
     private void deliver(int opcode, byte[] payload) {
         if (opcode == 0x1) {
-            listener.onText(new String(payload, StandardCharsets.UTF_8));
+            String text = new String(payload, StandardCharsets.UTF_8);
+            String t = Json.str(text, "t");
+            if ("enc".equals(t)) {
+                String d = Json.str(text, "d");
+                if (d == null) return;
+                byte[] plain;
+                try {
+                    plain = decryptPayload(Base64.decode(d, Base64.DEFAULT));
+                } catch (Exception e) {
+                    return;
+                }
+                if (plain == null) return; // sai khóa/hỏng: bỏ tin, không xử lý
+                deliver(0x1, plain);
+                return;
+            }
+            if ("enc-on".equals(t)) {
+                if (encKey != null) encActive.set(true);
+                return; // bắt tay nội bộ, không chuyển lên trên
+            }
+            listener.onText(text);
         } else if (opcode == 0x2) {
+            if (payload.length > 0 && payload[0] == (byte) 0xEE) {
+                byte[] plain = decryptPayload(
+                        Arrays.copyOfRange(payload, 1, payload.length));
+                if (plain == null) return;
+                listener.onBinary(plain);
+                return;
+            }
             listener.onBinary(payload);
         }
     }

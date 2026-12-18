@@ -101,12 +101,14 @@ const PAGE = `<!DOCTYPE html>
     <h2>Truyền file và âm thanh</h2>
     <div class="btns">
       <button id="btnPickFile">📁 Chọn file gửi sang máy kia</button>
+      <button id="btnBrowse">🗂 Duyệt file máy kia</button>
       <button id="btnAudio">🔇 Bật tiếng máy kia</button>
       <button id="btnMic">🎤 Bật micro nói sang máy kia</button>
       <button id="btnScreen" style="display:none">🖥 Màn hình 1</button>
     </div>
     <input id="fileInput" type="file" style="display:none">
     <div class="bar" id="fileBarWrap"><div id="fileBar"></div></div>
+    <div id="fileBrowser"></div>
     <div id="fileStatus">Kéo-thả file vào trang này cũng gửi được (tối đa 200MB). File máy kia gửi sang sẽ tự tải xuống máy này.</div>
   </div>
 
@@ -177,6 +179,7 @@ const PAGE = `<!DOCTYPE html>
     $("dot").className = "dot" + (cls ? " " + cls : "");
   }
   function send(obj) {
+    if (window.__dkxSendRaw) return window.__dkxSendRaw(obj);
     if (ws && ws.readyState === 1) { ws.send(JSON.stringify(obj)); return true; }
     return false;
   }
@@ -191,6 +194,7 @@ const PAGE = `<!DOCTYPE html>
     }
     try { localStorage.setItem("dkx_code", code); localStorage.setItem("dkx_pass", pass); } catch (e) {}
     manualClose = false;
+    if (window.__dkxSetupEnc) window.__dkxSetupEnc(code, pass);
     if (ws) { try { ws.close(); } catch (e) {} ws = null; }
     var proto = location.protocol === "https:" ? "wss:" : "ws:";
     var url = proto + "//" + location.host + "/ws?role=viewer&code=" + code + "&pass=" + pass;
@@ -213,6 +217,14 @@ const PAGE = `<!DOCTYPE html>
     };
     ws.onmessage = function (ev) {
       if (typeof ev.data !== "string") {
+        var rawBuf = new Uint8Array(ev.data);
+        if (rawBuf.length && rawBuf[0] === 0xEE && window.__dkxDecryptBinary) {
+          var self1 = ws;
+          window.__dkxDecryptBinary(rawBuf).then(function (pt) {
+            if (pt && self1.onmessage) self1.onmessage({ data: pt.buffer });
+          });
+          return;
+        }
         var buf = new Uint8Array(ev.data);
         if (!buf.length) return;
         var kind = buf[0];
@@ -231,12 +243,21 @@ const PAGE = `<!DOCTYPE html>
         return;
       }
       var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+      if (m.t === "enc" && window.__dkxDecryptText) {
+        var self2 = ws;
+        window.__dkxDecryptText(m).then(function (inner) {
+          if (inner && self2.onmessage) self2.onmessage({ data: JSON.stringify(inner) });
+        });
+        return;
+      }
+      if (m.t === "ls-result" && window.__dkxLsResult) { window.__dkxLsResult(m); return; }
       if (m.t === "info") {
         peerName = (m.name || "Máy kia") + (m.kind === "phone" ? " (điện thoại)" : m.kind === "pc" ? " (máy tính)" : "")
           + (m.w && m.h ? " · " + m.w + "×" + m.h : "");
         $("peerInfo").textContent = peerName;
         peerKind = m.kind || "";
         peerScreens = m.screens || 1;
+        if (m.enc && window.__dkxEnableEnc) window.__dkxEnableEnc();
         $("btnScreen").style.display = peerScreens > 1 ? "" : "none";
         peerAudio = !!m.audio;
         updateAudioBtn();
@@ -553,7 +574,7 @@ const PAGE = `<!DOCTYPE html>
         msg[0] = 0x02;
         for (var i = 0; i < 8; i++) msg[1 + i] = id.charCodeAt(i);
         msg.set(new Uint8Array(ab), 9);
-        ws.send(msg.buffer);
+        if (window.__dkxSendBinary) window.__dkxSendBinary(msg.buffer); else ws.send(msg.buffer);
         offset += ab.byteLength;
         sending.sent = offset;
         fileProgress("Đang gửi " + file.name + "… " +
@@ -805,7 +826,7 @@ const PAGE = `<!DOCTYPE html>
           buf[0] = 0x04;
           var dv = new DataView(buf.buffer);
           for (var j = 0; j < chunk.length; j++) dv.setInt16(1 + j * 2, chunk[j], true);
-          ws.send(buf.buffer);
+          if (window.__dkxSendBinary) window.__dkxSendBinary(buf.buffer); else ws.send(buf.buffer);
         }
       };
       src.connect(micNode); micNode.connect(micCtx.destination);
@@ -813,6 +834,114 @@ const PAGE = `<!DOCTYPE html>
       $("btnMic").textContent = "🔇 Tắt micro";
     }).catch(function () { setStatus("Không mở được micro, kiểm tra quyền trình duyệt.", "err"); });
   });
+  // ---- Mã hóa đầu-cuối AES-256-GCM (v8) ----
+  var encKey = null, encOn = false, encChain = Promise.resolve();
+  function b64encode(buf) {
+    var bytes = new Uint8Array(buf), s = "";
+    for (var i = 0; i < bytes.length; i += 0x8000)
+      s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(s);
+  }
+  function b64decode(s) {
+    var bin = atob(s), bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  }
+  function setupEnc(code, pass) {
+    encOn = false; encKey = null;
+    if (!window.crypto || !crypto.subtle) return;
+    crypto.subtle.digest("SHA-256", new TextEncoder().encode("dkx1:" + code + ":" + pass))
+      .then(function (h) { return crypto.subtle.importKey("raw", h, "AES-GCM", false, ["encrypt", "decrypt"]); })
+      .then(function (k) { encKey = k; }).catch(function () {});
+  }
+  function encEncrypt(dataBytes) {
+    var nonce = crypto.getRandomValues(new Uint8Array(12));
+    return crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce }, encKey, dataBytes)
+      .then(function (ct) {
+        var out = new Uint8Array(12 + ct.byteLength);
+        out.set(nonce); out.set(new Uint8Array(ct), 12);
+        return out;
+      });
+  }
+  function encDecrypt(bytes) {
+    return crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes.subarray(0, 12) }, encKey, bytes.subarray(12));
+  }
+  window.__dkxSetupEnc = setupEnc;
+  window.__dkxEncState = function () { return { on: encOn, ready: !!encKey }; };
+  window.__dkxEnableEnc = function () {
+    if (!encKey || encOn) return;
+    encOn = true;
+    if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: "enc-on" }));
+    setStatus("Đã bật mã hóa đầu-cuối cho phiên này.", "ok");
+  };
+  window.__dkxSendRaw = function (obj) {
+    if (!ws || ws.readyState !== 1) return false;
+    if (!encOn || !encKey) { ws.send(JSON.stringify(obj)); return true; }
+    var plain = new TextEncoder().encode(JSON.stringify(obj));
+    encChain = encChain.then(function () { return encEncrypt(plain); }).then(function (out) {
+      if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: "enc", d: b64encode(out.buffer) }));
+    }).catch(function () {});
+    return true;
+  };
+  window.__dkxSendBinary = function (buf) {
+    if (!ws || ws.readyState !== 1) return;
+    if (!encOn || !encKey) { ws.send(buf); return; }
+    var bytes = new Uint8Array(buf);
+    encChain = encChain.then(function () { return encEncrypt(bytes); }).then(function (out) {
+      var msg = new Uint8Array(1 + out.length);
+      msg[0] = 0xEE; msg.set(out, 1);
+      if (ws && ws.readyState === 1) ws.send(msg.buffer);
+    }).catch(function () {});
+  };
+  window.__dkxDecryptText = function (m) {
+    if (!encKey) return Promise.resolve(null);
+    return encDecrypt(b64decode(m.d)).then(function (pt) {
+      return JSON.parse(new TextDecoder().decode(pt));
+    }).catch(function () { return null; });
+  };
+  window.__dkxDecryptBinary = function (buf) {
+    if (!encKey) return Promise.resolve(null);
+    return encDecrypt(buf.subarray(1)).then(function (pt) {
+      return new Uint8Array(pt);
+    }).catch(function () { return null; });
+  };
+  // ---- Duyệt file máy kia (v8) ----
+  var lsPath = "";
+  function lsRequest(path) {
+    lsPath = path || "";
+    if (!send({ t: "ls", path: lsPath })) setStatus("Chưa kết nối.", "err");
+  }
+  window.__dkxLsResult = function (m) {
+    lsPath = m.path || "";
+    var box = $("fileBrowser");
+    box.innerHTML = "";
+    var head = document.createElement("div");
+    head.className = "hint";
+    head.textContent = "Thư mục máy kia: " + (lsPath || "(gốc)");
+    box.appendChild(head);
+    var up = document.createElement("button");
+    up.textContent = "⬆ Thư mục cha";
+    up.addEventListener("click", function () {
+      var p = lsPath.replace(/[\\/]+$/, "");
+      var i = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\"));
+      lsRequest(i > 0 ? p.slice(0, i) : "");
+    });
+    box.appendChild(up);
+    (m.items || []).forEach(function (it) {
+      var b = document.createElement("button");
+      b.textContent = (it.dir ? "📁 " : "📄 ") + it.name + (it.dir ? "" : " (" + fmtBytes(it.size || 0) + ")");
+      b.style.display = "block"; b.style.marginTop = "6px"; b.style.textAlign = "left";
+      b.addEventListener("click", function () {
+        var sep = lsPath && !/[\\/]$/.test(lsPath) ? (lsPath.indexOf("\\") >= 0 ? "\\" : "/") : "";
+        var full = lsPath + sep + it.name;
+        if (it.dir) lsRequest(full);
+        else if (send({ t: "getfile", path: full }))
+          setStatus("Đang tải " + it.name + " từ máy kia…", "wait");
+      });
+      box.appendChild(b);
+    });
+  };
+  $("btnBrowse").addEventListener("click", function () { lsRequest(""); });
   fetch("/api/version").then(function(r){return r.json();}).then(function(v){
     $("versionInfo").textContent = "Phiên bản mới nhất (đồng bộ tự động): Android " + v.android.versionName + " · Windows " + v.windows.version + ". Trong mỗi app đều có nút/lệnh cập nhật lên bản này.";
   }).catch(function(){ $("versionInfo").textContent = ""; });

@@ -98,6 +98,11 @@ final class FileTransfer {
         sendExec.execute(() -> doSend(uri));
     }
 
+    /** Gửi file cục bộ (quản lý file từ xa: máy kia xin tải file này). */
+    void sendLocalFile(final File file) {
+        sendExec.execute(() -> doSendLocal(file, sanitize(file.getName()), false));
+    }
+
     /** Gửi thư mục SAF: nén zip đệ quy rồi gửi như file thường. */
     void sendFolder(final Uri treeUri) {
         sendExec.execute(() -> {

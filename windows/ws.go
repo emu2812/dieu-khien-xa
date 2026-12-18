@@ -6,16 +6,21 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -32,6 +37,53 @@ type wsConn struct {
 	conn net.Conn
 	r    *bufio.Reader
 	wmu  sync.Mutex
+	// Mã hóa đầu-cuối v8: khóa suy từ mã+mật khẩu, chỉ bật khi phía kia
+	// gửi {"t":"enc-on"}; trước đó giữ nguyên tương thích bản cũ.
+	gcm      cipher.AEAD
+	encOn    atomic.Bool
+	encDrops atomic.Int64
+}
+
+// setEncCredentials suy khóa AES-256-GCM: SHA-256("dkx1:"+code+":"+pass).
+func (c *wsConn) setEncCredentials(code, pass string) {
+	key := sha256.Sum256([]byte("dkx1:" + code + ":" + pass))
+	block, err := aes.NewCipher(key[:])
+	if err != nil {
+		return
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return
+	}
+	c.gcm = gcm
+}
+
+// seal bọc một payload: nonce12 ngẫu nhiên + ciphertext (kèm thẻ xác thực GCM).
+func (c *wsConn) seal(plain []byte) ([]byte, error) {
+	nonce := make([]byte, c.gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, err
+	}
+	return c.gcm.Seal(nonce, nonce, plain, nil), nil
+}
+
+func (c *wsConn) open(sealed []byte) ([]byte, error) {
+	if c.gcm == nil || len(sealed) < c.gcm.NonceSize() {
+		return nil, errors.New("tin mã hóa không hợp lệ")
+	}
+	nonce := sealed[:c.gcm.NonceSize()]
+	return c.gcm.Open(nil, nonce, sealed[c.gcm.NonceSize():], nil)
+}
+
+// noteEncDrop ghi nhận tin mã hóa giải không được (sai khóa/hỏng): bỏ tin,
+// không giết phiên, chỉ in cảnh báo thưa để tránh ngập nhật ký.
+func (c *wsConn) noteEncDrop(err error) {
+	n := c.encDrops.Add(1)
+	if n == 1 || n%100 == 0 {
+		fmt.Printf("Cảnh báo mã hóa: bỏ qua tin không giải mã được (%v), tổng %d tin.
+", err, n)
+		logSession("Bỏ tin mã hóa không giải được: %v (tổng %d)", err, n)
+	}
 }
 
 type wsMessage struct {
@@ -136,8 +188,35 @@ func (c *wsConn) writeFrame(opcode int, payload []byte) error {
 	return nil
 }
 
-func (c *wsConn) writeText(s string) error  { return c.writeFrame(opText, []byte(s)) }
-func (c *wsConn) writeBinary(b []byte) error { return c.writeFrame(opBinary, b) }
+// writeText gửi tin text; khi mã hóa đã bật, bọc thành {"t":"enc","d":base64}.
+func (c *wsConn) writeText(s string) error {
+	if c.encOn.Load() && c.gcm != nil {
+		sealed, err := c.seal([]byte(s))
+		if err != nil {
+			return err
+		}
+		wrapped, _ := json.Marshal(map[string]string{
+			"t": "enc", "d": base64.StdEncoding.EncodeToString(sealed),
+		})
+		return c.writeFrame(opText, wrapped)
+	}
+	return c.writeFrame(opText, []byte(s))
+}
+
+// writeBinary gửi tin binary; khi mã hóa đã bật, bọc thành 0xEE+nonce+ciphertext.
+func (c *wsConn) writeBinary(b []byte) error {
+	if c.encOn.Load() && c.gcm != nil {
+		sealed, err := c.seal(b)
+		if err != nil {
+			return err
+		}
+		payload := make([]byte, 1+len(sealed))
+		payload[0] = 0xEE
+		copy(payload[1:], sealed)
+		return c.writeFrame(opBinary, payload)
+	}
+	return c.writeFrame(opBinary, b)
+}
 func (c *wsConn) close() {
 	_ = c.writeFrame(opClose, nil)
 	c.conn.Close()
@@ -190,9 +269,55 @@ func (c *wsConn) readFrame() (bool, int, []byte, error) {
 	return fin, opcode, payload, nil
 }
 
-// readMessage đọc một message hoàn chỉnh (ghép các mảnh continuation),
-// tự trả pong cho ping. Trả lỗi khi nhận close hoặc rớt kết nối.
+// readMessage đọc một message hoàn chỉnh và gỡ lớp mã hóa v8 nếu có:
+// text {"t":"enc"} -> JSON gốc, binary 0xEE -> payload gốc. Tin
+// {"t":"enc-on"} bật mã hóa cho mọi tin gửi sau đó. Tin máy chủ
+// (peer/err/pong) không mã hóa vẫn qua như thường.
 func (c *wsConn) readMessage() (wsMessage, error) {
+	for {
+		msg, err := c.readRawMessage()
+		if err != nil {
+			return msg, err
+		}
+		if msg.opcode == opBinary && len(msg.payload) > 0 && msg.payload[0] == 0xEE {
+			plain, err := c.open(msg.payload[1:])
+			if err != nil {
+				c.noteEncDrop(err)
+				continue
+			}
+			return wsMessage{opcode: opBinary, payload: plain}, nil
+		}
+		if msg.opcode == opText {
+			var head struct {
+				T string `json:"t"`
+				D string `json:"d"`
+			}
+			if json.Unmarshal(msg.payload, &head) == nil {
+				switch head.T {
+				case "enc-on":
+					c.encOn.Store(true)
+					return msg, nil
+				case "enc":
+					sealed, err := base64.StdEncoding.DecodeString(head.D)
+					if err == nil {
+						var plain []byte
+						plain, err = c.open(sealed)
+						if err == nil {
+							return wsMessage{opcode: opText, payload: plain}, nil
+						}
+					}
+					c.noteEncDrop(err)
+					continue
+				}
+			}
+		}
+		return msg, nil
+	}
+}
+
+// readRawMessage đọc một message hoàn chỉnh (ghép các mảnh continuation),
+// tự trả pong cho ping. Trả lỗi khi nhận close hoặc rớt kết nối.
+func (c *wsConn) readRawMessage() (wsMessage, error) {
 	var buf []byte
 	msgOpcode := -1
 	for {

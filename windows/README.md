@@ -168,3 +168,21 @@ Phiên bản đang chạy hiện ngay ở đầu cửa sổ chương trình và 
   cập nhật, thoát. Nhấp đúp mở cửa sổ lệnh. Có người kết nối hoặc nhận
   file xong thì hiện bong bóng thông báo. Explorer khởi động lại thì
   biểu tượng tự thêm lại.
+
+## Tính năng đợt 3 (giao thức v8, bản 8.0)
+
+- **Mã hóa đầu-cuối**: khóa AES-256-GCM suy từ mã kết nối + mật khẩu
+  (SHA-256 của `dkx1:<mã>:<mật khẩu>`). Thông tin máy gửi kèm
+  `"enc":true`; máy điều khiển xác nhận `{"t":"enc-on"}` thì từ đó mọi
+  tin hai chiều (hình, điều khiển, file, tiếng, micro, chat, clipboard)
+  đều được mã hóa, máy chủ trung gian chỉ thấy dữ liệu mã hóa. Máy điều
+  khiển bản cũ không xác nhận thì giữ nguyên không mã hóa như trước.
+  Trạng thái mã hóa in rõ trong cửa sổ chương trình/nhật ký; tin không
+  giải mã được bị bỏ qua kèm cảnh báo, không làm rớt phiên.
+- **Quản lý file từ xa**: máy điều khiển liệt kê thư mục bằng
+  `{"t":"ls","path":""}` (rỗng = Downloads của người dùng, tối đa 500
+  mục, thư mục trước) và xin tải file bằng `{"t":"getfile","path":...}`,
+  file gửi qua truyền file thường có nối tiếp và xác nhận. Đường dẫn
+  hệ thống nhạy cảm (thư mục Windows, thông tin đăng nhập, hồ sơ trình
+  duyệt, `.ssh`, file hệ thống...) và đường dẫn mạng UNC bị chặn; mọi
+  yêu cầu liệt kê/tải đều ghi vào nhật ký phiên.

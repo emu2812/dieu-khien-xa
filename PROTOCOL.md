@@ -80,3 +80,10 @@ Text mới (relay nguyên vẹn):
 - Micro hai chiều: viewer gửi tiếng micro dạng binary 0x04 + PCM16LE mono 16kHz, host phát ra loa; bật/tắt bằng {"t":"mic","on":true}.
 - Thu phóng/xoay phía viewer Android: chụm hai ngón phóng to hình, nút xoay ngang/dọc.
 - Khay hệ thống Windows: biểu tượng cạnh đồng hồ, menu chuột phải xem mã/sao chép, mở cửa sổ, bật tắt tự chạy, thoát.
+
+## Bổ sung v8 — Đợt 3 (18/12/2026)
+- Mã hóa đầu-cuối tùy chọn bật mặc định khi cả hai phía hỗ trợ: khóa AES-256-GCM suy từ SHA-256("dkx1:"+code+":"+pass). Mọi tin text/bị phân sau bắt tay được bọc: text {"t":"enc","d":"base64(nonce12+ciphertext)"} chứa JSON gốc; binary 0xEE + nonce12 + ciphertext chứa payload gốc. Bắt tay: host info kèm "enc":true, viewer gửi {"t":"enc-on"} xác nhận, từ đó cả hai mã hóa. Phía cũ không hiểu enc-on thì giữ nguyên không mã hóa.
+- Nhiều người xem: máy chủ cho nhiều viewer cùng phòng, host gửi hình tới tất cả, chỉ viewer đầu tiên được điều khiển (viewer sau chỉ xem, nhận {"t":"role","control":false}).
+- Link mời một lần: host tạo mã mời 8 ký tự qua {"t":"invite"} máy chủ cấp, link web #invite=XXXXXXXX dùng một lần trong 30 phút thay mã+mật khẩu.
+- Quản lý file từ xa: viewer {"t":"ls","path":""} host trả {"t":"ls-result","path":...,"items":[{"name","dir","size"}]}; viewer {"t":"getfile","path":...} host gửi file đó qua truyền file thường.
+- Đánh thức máy tính: app Android gửi gói Wake-on-LAN tới địa chỉ MAC người dùng nhập.
