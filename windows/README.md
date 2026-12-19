@@ -248,3 +248,4 @@ nâng cao. Đóng cửa sổ là chuyển chạy nền với biểu tượng kha
 nhấp đúp biểu tượng mở lại. Console đen chỉ còn là nơi gõ lệnh nâng
 cao (tham số `-console` mở thẳng console như cũ); giao diện cửa sổ lỗi
 thì tự lùi về console.
+
