@@ -16,7 +16,6 @@ var (
 	crypt32              = syscall.NewLazyDLL("crypt32.dll")
 	procCryptProtectData = crypt32.NewProc("CryptProtectData")
 	procCryptUnprotect   = crypt32.NewProc("CryptUnprotectData")
-	kernel32             = syscall.NewLazyDLL("kernel32.dll")
 	procLocalFree        = kernel32.NewProc("LocalFree")
 )
 
