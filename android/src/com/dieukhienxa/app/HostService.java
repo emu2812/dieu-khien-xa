@@ -208,7 +208,7 @@ public class HostService extends Service {
     private AudioTrack micTrack;
     private Thread micThread;
     private volatile boolean micPlaying;
-    private final BlockingQueue<byte[]> micQueue = new ArrayBlockingQueue<>(12);
+    private final BlockingQueue<byte[]> micQueue = new ArrayBlockingQueue<>(6); // ~0,6s, đỡ trễ tiếng
 
     // Bitmap/buffer tái dùng trên luồng chụp (10.2): trước đây mỗi khung
     // cấp phát bitmap toàn màn hình + bản cắt + bản thu nhỏ + JPEG trung
@@ -219,7 +219,12 @@ public class HostService extends Service {
     private final Paint scalePaint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final Rect srcRect = new Rect();
     private final Rect dstRect = new Rect();
-    private final ByteArrayOutputStream jpegOut = new ByteArrayOutputStream(128 * 1024);
+    // Buffer JPEG lộ mảng trong để gửi thẳng len byte, khỏi toByteArray copy.
+    private static final class JpegBuffer extends ByteArrayOutputStream {
+        JpegBuffer(int cap) { super(cap); }
+        byte[] raw() { return buf; }
+    }
+    private final JpegBuffer jpegOut = new JpegBuffer(128 * 1024);
     private final java.util.Map<Long, Bitmap> cellBitmaps = new java.util.HashMap<>();
     private final Canvas cellCanvas = new Canvas();
     private int[] cellPixels;
@@ -522,17 +527,23 @@ public class HostService extends Service {
             int targetW = Math.min(frameW, qualityMaxW);
             int targetH = targetW == frameW ? frameH
                     : Math.max(1, frameH * targetW / frameW);
-            if (scaledBitmap == null || scaledBitmap.getWidth() != targetW
-                    || scaledBitmap.getHeight() != targetH) {
-                if (scaledBitmap != null) scaledBitmap.recycle();
-                scaledBitmap = Bitmap.createBitmap(targetW, targetH,
-                        Bitmap.Config.ARGB_8888);
-                scaledCanvas = new Canvas(scaledBitmap);
+            if (targetW == frameW && rowPadding == 0) {
+                // Không thu nhỏ, không đệm hàng: dùng thẳng bitmap chụp,
+                // bỏ một lần copy toàn khung và không cấp phát bitmap co.
+                sendFrameGrid(captureBitmap, now);
+            } else {
+                if (scaledBitmap == null || scaledBitmap.getWidth() != targetW
+                        || scaledBitmap.getHeight() != targetH) {
+                    if (scaledBitmap != null) scaledBitmap.recycle();
+                    scaledBitmap = Bitmap.createBitmap(targetW, targetH,
+                            Bitmap.Config.ARGB_8888);
+                    scaledCanvas = new Canvas(scaledBitmap);
+                }
+                srcRect.set(0, 0, frameW, frameH);
+                dstRect.set(0, 0, targetW, targetH);
+                scaledCanvas.drawBitmap(captureBitmap, srcRect, dstRect, scalePaint);
+                sendFrameGrid(scaledBitmap, now);
             }
-            srcRect.set(0, 0, frameW, frameH);
-            dstRect.set(0, 0, targetW, targetH);
-            scaledCanvas.drawBitmap(captureBitmap, srcRect, dstRect, scalePaint);
-            sendFrameGrid(scaledBitmap, now);
         } catch (Exception ignored) {
         } finally {
             if (image != null) image.close();
@@ -630,7 +641,7 @@ public class HostService extends Service {
             jpegOut.reset();
             jpegOut.write(0x01);
             bitmap.compress(Bitmap.CompressFormat.JPEG, qualityJpeg, jpegOut);
-            ws.sendBinary(jpegOut.toByteArray());
+            ws.sendBinary(jpegOut.raw(), jpegOut.size());
             lastFullFrameAt = now;
             needFullFrame = false;
         } else {
@@ -658,7 +669,7 @@ public class HostService extends Service {
                     jpegOut.reset();
                     for (int k = 0; k < 17; k++) jpegOut.write(0);
                     cell.compress(Bitmap.CompressFormat.JPEG, qualityJpeg, jpegOut);
-                    byte[] msg = jpegOut.toByteArray();
+                    byte[] msg = jpegOut.raw();
                     msg[0] = 0x05;
                     msg[1] = (byte) cols;
                     msg[2] = (byte) rows;
@@ -669,7 +680,7 @@ public class HostService extends Service {
                     putU16le(msg, 11, y1 - y0);
                     putU16le(msg, 13, w);
                     putU16le(msg, 15, h);
-                    ws.sendBinary(msg);
+                    ws.sendBinary(msg, jpegOut.size());
                 }
             }
         }
@@ -1065,7 +1076,7 @@ public class HostService extends Service {
                 if ("smooth".equals(q)) {
                     qualityMaxW = 960; qualityJpeg = 45; qualityGapMs = 67;
                 } else if ("sharp".equals(q)) {
-                    qualityMaxW = 1920; qualityJpeg = 75; qualityGapMs = 125;
+                    qualityMaxW = 1920; qualityJpeg = 75; qualityGapMs = 100;
                 } else {
                     qualityMaxW = 1280; qualityJpeg = 60; qualityGapMs = 83;
                 }
@@ -1143,6 +1154,9 @@ public class HostService extends Service {
             }
             case "chat": {
                 String msg = Json.str(json, "s");
+                if (msg != null && msg.length() > 2000) {
+                    msg = msg.substring(0, 2000);
+                }
                 if (msg != null && !msg.isEmpty()) {
                     appendChat("Máy kia: " + msg);
                     final String shown = msg;
@@ -1293,7 +1307,9 @@ public class HostService extends Service {
                     .comparing((File f) -> !f.isDirectory())
                     .thenComparing(f -> f.getName().toLowerCase()));
             boolean first = true;
+            int listed = 0;
             for (File f : children) {
+                if (++listed > 500) break; // trần danh sách, tránh JSON khổng lồ
                 if (!first) sb.append(',');
                 first = false;
                 sb.append("{\"name\":\"").append(Json.esc(f.getName()))
@@ -1328,7 +1344,9 @@ public class HostService extends Service {
     private void executeControl(String t, String json) {
         ControlAccessibilityService svc = ControlAccessibilityService.get();
         if (svc == null) {
-            status = "Chưa bật quyền trợ năng — chưa điều khiển được";
+            if (!"Chưa bật quyền trợ năng — chưa điều khiển được".equals(status)) {
+                status = "Chưa bật quyền trợ năng — chưa điều khiển được";
+            }
             return;
         }
         float x = clamp01((float) Json.num(json, "x", 0)) * Math.max(0, screenW - 1);
@@ -1418,6 +1436,9 @@ public class HostService extends Service {
                     AudioRecord rec = audioRecord;
                     if (rec == null) break;
                     int n = rec.read(msg, 1, 3200);
+                    // Im lặng (không nhạc/không tiếng): không gửi PCM
+                    // toàn số 0 mỗi 100ms, đỡ mạng/pin phía nghe.
+                    if (n > 0 && isSilentPcm(msg, 1, n)) continue;
                     if (n > 0 && peerOn && ws != null && ws.isOpen()) {
                         // sendBinary đồng bộ (mã hóa/copy vào khung) nên
                         // tái dùng buffer an toàn; gói ngắn hiếm mới cắt.
@@ -1437,6 +1458,15 @@ public class HostService extends Service {
                 audioRecord = null;
             }
         }
+    }
+
+    /** PCM16 im lặng/gần im lặng: biên độ mẫu đều dưới ngưỡng nhỏ. */
+    private static boolean isSilentPcm(byte[] b, int off, int len) {
+        for (int i = off; i + 1 < off + len; i += 2) {
+            int sample = (b[i] & 0xFF) | (b[i + 1] << 8);
+            if (sample > 64 || sample < -64) return false;
+        }
+        return true;
     }
 
     private synchronized void stopAudio() {

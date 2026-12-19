@@ -167,6 +167,7 @@ final class FileTransfer {
                 if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
                     zipTree(treeUri, childId, childPath, zos, count);
                 } else {
+                    if (count[0] >= 10000) return;
                     Uri docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId);
                     try (InputStream in = cr.openInputStream(docUri)) {
                         if (in == null) continue;
@@ -272,7 +273,8 @@ final class FileTransfer {
                         lastPct = pct;
                         status("Đang gửi " + name + "… " + pct + "%");
                     }
-                } else {
+                } else if (sent / (4 * 1024 * 1024) != lastPct) {
+                    lastPct = (int) (sent / (4 * 1024 * 1024));
                     status("Đang gửi " + name + "… " + human(sent));
                 }
             }
@@ -341,6 +343,10 @@ final class FileTransfer {
                     status("Nhận nối tiếp " + name + " từ " + human(existing.got)
                             + " / " + human(size) + "…");
                     return true;
+                }
+                Receiving old = receiving.remove(id);
+                if (old != null && old.out != null) {
+                    try { old.out.close(); } catch (Exception ignored) { }
                 }
                 Receiving r = new Receiving();
                 r.name = name;
@@ -551,7 +557,8 @@ final class FileTransfer {
 
     static String sanitize(String name) {
         if (name == null || name.trim().isEmpty()) return "file";
-        String s = name.replace('\\', '_').replace('/', '_').trim();
+        String s = name.replace('\\', '_').replace('/', '_')
+                .replaceAll("[\\u0000-\\u001F\\u007F]", "_").trim();
         if (s.equals(".") || s.equals("..")) return "file";
         return s.length() > 180 ? s.substring(0, 180) : s;
     }

@@ -196,7 +196,7 @@ func getClipboardText() (string, bool) {
 		capU = 200 * 1024
 	}
 	u := make([]uint16, 0, capU)
-	for i := 0; ; i++ {
+	for i := 0; i < capU; i++ { // không đọc vượt GlobalSize nếu thiếu NUL
 		c := *(*uint16)(unsafe.Pointer(p + uintptr(i*2)))
 		if c == 0 {
 			break

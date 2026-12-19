@@ -89,7 +89,7 @@ public class ViewerActivity extends Activity {
     // và xin khung đầy đủ, thay vì để khung cũ xếp hàng trong socket
     // làm hình trễ dần (lỗi kinh điển của app điều khiển từ xa).
     private final java.util.concurrent.ArrayBlockingQueue<byte[]> frameQueue =
-            new java.util.concurrent.ArrayBlockingQueue<>(24);
+            new java.util.concurrent.ArrayBlockingQueue<>(48); // đủ một đợt ô lưới
     private Thread decodeThread;
     private volatile long lastFullRequestAt;
     private final BitmapFactory.Options decodeOpts = new BitmapFactory.Options();
@@ -143,6 +143,9 @@ public class ViewerActivity extends Activity {
         cursorView.setY(y - cursorView.getHeight() / 2f);
     }
     private final AtomicBoolean frameUiPending = new AtomicBoolean(false);
+    private long lastFrameUiAt;
+    private String lastZoomText = "";
+    private String lastLatencyText = "";
     private long lastTileCountedAt;
     private WsClient ws;
     private Thread wsThread;
@@ -163,7 +166,7 @@ public class ViewerActivity extends Activity {
     private volatile boolean audioOn;
     private AudioTrack audioTrack;
     private Thread audioThread;
-    private final BlockingQueue<byte[]> audioQueue = new ArrayBlockingQueue<>(12);
+    private final BlockingQueue<byte[]> audioQueue = new ArrayBlockingQueue<>(8); // ~0,8s, đỡ trễ
     private EditText textInput;
     // Đợt 1 (v6)
     private ClipboardSync clipboardSync;
@@ -760,9 +763,13 @@ public class ViewerActivity extends Activity {
                     evaluateAutoQuality();
                     final long shownMs = Math.round(latencyEmaMs);
                     final double shownFps = lastFps;
-                    ui.post(() -> latencyView.setText("Độ trễ: " + shownMs
-                            + " ms • " + String.format(Locale.US, "%.0f", shownFps)
-                            + " hình/s"));
+                    String lt = "Độ trễ: " + shownMs + " ms • "
+                            + String.format(Locale.US, "%.0f", shownFps)
+                            + " hình/s";
+                    if (!lt.equals(lastLatencyText)) {
+                        lastLatencyText = lt;
+                        ui.post(() -> latencyView.setText(lt));
+                    }
                 }
                 break;
             }
@@ -1013,15 +1020,21 @@ public class ViewerActivity extends Activity {
     /** Hiện bitmap ghép lên ImageView, gộp nhiều ô thành một lần vẽ UI. */
     private void postFrameToUi() {
         if (!frameUiPending.compareAndSet(false, true)) return;
-        ui.post(() -> {
+        // Gộp vẽ UI tối đa ~60 lần/giây: nhiều ô cùng khung không
+        // invalidate liên tục gây khựng giao diện.
+        long wait = 16 - (System.currentTimeMillis() - lastFrameUiAt);
+        Runnable draw = () -> {
             frameUiPending.set(false);
+            lastFrameUiAt = System.currentTimeMillis();
             Bitmap bmp = composite;
             if (bmp != null && screen != null) {
                 screen.setImageBitmap(bmp);
                 screen.invalidate();
                 updateCursorView();
             }
-        });
+        };
+        if (wait > 0) ui.postDelayed(draw, wait);
+        else ui.post(draw);
     }
 
     private void showFrame(byte[] jpeg, int offset) {
@@ -1051,7 +1064,10 @@ public class ViewerActivity extends Activity {
         int x = u16le(data, 5), y = u16le(data, 7);
         int w = u16le(data, 9), h = u16le(data, 11);
         int frameW = u16le(data, 13), frameH = u16le(data, 15);
-        if (w <= 0 || h <= 0 || !ensureComposite(frameW, frameH)) return;
+        if (w <= 0 || h <= 0 || x < 0 || y < 0
+                || x + w > frameW || y + h > frameH
+                || frameW > 4096 || frameH > 4096
+                || !ensureComposite(frameW, frameH)) return;
         Bitmap tile = decodeJpeg(data, 17, data.length - 17);
         if (tile == null) return;
         remoteW = frameW; remoteH = frameH;
@@ -1588,7 +1604,11 @@ public class ViewerActivity extends Activity {
         screen.setScaleY(zoomScale);
         screen.setTranslationX(zoomTx);
         screen.setTranslationY(zoomTy);
-        zoomBtn.setText(String.format(Locale.US, "Thu phóng %.1fx", zoomScale));
+        String zt = String.format(Locale.US, "Thu phóng %.1fx", zoomScale);
+        if (!zt.equals(lastZoomText)) {
+            lastZoomText = zt;
+            zoomBtn.setText(zt);
+        }
         updateCursorView();
     }
 
@@ -1687,6 +1707,7 @@ public class ViewerActivity extends Activity {
                     AudioRecord rec = micRecord;
                     if (rec == null) break;
                     int n = rec.read(msg, 1, 3200);
+                    if (n > 0 && isSilentPcm(msg, 1, n)) continue;
                     if (n > 0 && control) {
                         WsClient c = ws;
                         if (c != null && c.isOpen()) {
@@ -1720,6 +1741,14 @@ public class ViewerActivity extends Activity {
             micThread = null;
         }
         if (was) ui.post(() -> micBtn.setText("Bật micro"));
+    }
+
+    private static boolean isSilentPcm(byte[] b, int off, int len) {
+        for (int i = off; i + 1 < off + len; i += 2) {
+            int sample = (b[i] & 0xFF) | (b[i + 1] << 8);
+            if (sample > 64 || sample < -64) return false;
+        }
+        return true;
     }
 
     /** Tiếng micro máy kia gửi sang (0x04): phát ra loa máy này. */
@@ -1832,7 +1861,9 @@ public class ViewerActivity extends Activity {
                 .show();
     }
 
-    private void appendChat(String line) {
+    private void appendChat(String rawLine) {
+        final String line = rawLine.length() > 2000
+                ? rawLine.substring(0, 2000) : rawLine;
         ui.post(() -> {
             CharSequence cur = chatLogView.getText();
             String next = cur.length() == 0 ? line : cur + "\n" + line;

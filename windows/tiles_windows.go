@@ -125,10 +125,13 @@ func tileHash(img *image.RGBA, r image.Rectangle) uint64 {
 	return h
 }
 
-// tileHashes băm mọi ô của khung đã thu nhỏ.
-func tileHashes(img *image.RGBA, cols, rows int) []uint64 {
+// tileHashesInto băm mọi ô vào slice tái dùng của vòng hình.
+func tileHashesInto(img *image.RGBA, cols, rows int, out []uint64) []uint64 {
 	b := img.Bounds()
-	out := make([]uint64, cols*rows)
+	if cap(out) < cols*rows {
+		out = make([]uint64, cols*rows)
+	}
+	out = out[:cols*rows]
 	for i := range out {
 		out[i] = tileHash(img, tileRect(b.Dx(), b.Dy(), cols, rows, i))
 	}
@@ -144,10 +147,11 @@ func encodeTile(img *image.RGBA, cols, rows, index, quality int) ([]byte, error)
 	buf := tileBufPool.Get().(*bytes.Buffer)
 	buf.Reset()
 	defer tileBufPool.Put(buf)
+	buf.Write(make([]byte, 17)) // chừa chỗ tiêu đề, JPEG ghi nối sau
 	if err := jpeg.Encode(buf, img.SubImage(r), &jpeg.Options{Quality: quality}); err != nil {
 		return nil, err
 	}
-	payload := make([]byte, 17+buf.Len())
+	payload := buf.Bytes()
 	payload[0] = 0x05
 	payload[1] = byte(cols)
 	payload[2] = byte(rows)
@@ -158,8 +162,11 @@ func encodeTile(img *image.RGBA, cols, rows, index, quality int) ([]byte, error)
 	binary.LittleEndian.PutUint16(payload[11:], uint16(r.Dy()))
 	binary.LittleEndian.PutUint16(payload[13:], uint16(b.Dx()))
 	binary.LittleEndian.PutUint16(payload[15:], uint16(b.Dy()))
-	copy(payload[17:], buf.Bytes())
-	return payload, nil
+	// Sao chép ra khỏi buffer pool vì phía gọi gửi bất đồng bộ theo
+	// thứ tự nhưng buffer được trả pool ngay khi hàm này kết thúc.
+	out := make([]byte, len(payload))
+	copy(out, payload)
+	return out, nil
 }
 
 // profileBlockedMsg báo cho viewer biết lệnh bị hồ sơ quyền chặn.

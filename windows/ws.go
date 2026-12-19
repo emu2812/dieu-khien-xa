@@ -32,6 +32,8 @@ const (
 	opPong         = 0xA
 )
 
+var wsBufPool = sync.Pool{New: func() any { b := make([]byte, 0, 64*1024); return &b }}
+
 type wsConn struct {
 	conn net.Conn
 	r    *bufio.Reader
@@ -163,7 +165,14 @@ func (c *wsConn) writeFrame(opcode int, payload []byte) error {
 	} else if n >= 126 {
 		hdrLen += 2
 	}
-	buf := make([]byte, hdrLen+n)
+	bufPtr := wsBufPool.Get().(*[]byte)
+	buf := *bufPtr
+	if cap(buf) < hdrLen+n {
+		buf = make([]byte, hdrLen+n)
+	} else {
+		buf = buf[:hdrLen+n]
+	}
+	defer func() { *bufPtr = buf; wsBufPool.Put(bufPtr) }()
 	buf[0] = 0x80 | byte(opcode)
 	i := 1
 	switch {

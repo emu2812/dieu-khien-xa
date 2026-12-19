@@ -26,7 +26,7 @@ var (
 )
 
 const (
-	wsOverlapped    = 0x00CF0000 // WS_OVERLAPPEDWINDOW
+	wsOverlapped    = 0x00C80000 // WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX: cửa sổ cố định, không kéo giãn/maximize làm lệch bố cục
 	wsVisible       = 0x10000000
 	wsChild         = 0x40000000
 	wsTabStop       = 0x00010000
@@ -195,11 +195,20 @@ func startGui() bool {
 			ready <- false
 			return
 		}
+		// Căn giữa màn hình chính thay vì vị trí mặc định của Windows.
+		sw, sh := primaryScreenSize()
+		winX, winY := (sw-440)/2, (sh-540)/2
+		if winX < 0 {
+			winX = 0
+		}
+		if winY < 0 {
+			winY = 0
+		}
 		hwnd, _, _ := procCreateWindowExW.Call(0,
 			uintptr(unsafe.Pointer(className)),
 			uintptr(unsafe.Pointer(utf16Ptr("Điều Khiển Xa"))),
 			wsOverlapped|wsVisible,
-			cwUseDefault, cwUseDefault, 440, 540, 0, 0, 0, 0)
+			uintptr(int64(winX)), uintptr(int64(winY)), 440, 540, 0, 0, 0, 0)
 		if hwnd == 0 {
 			ready <- false
 			return

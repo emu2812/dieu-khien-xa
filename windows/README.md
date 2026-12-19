@@ -250,6 +250,18 @@ cao (tham số `-console` mở thẳng console như cũ); giao diện cửa sổ
 thì tự lùi về console.
 
 
+## Bản 11.1 — rà soát tối ưu hết mức
+
+- Sao chép pixel DXGI theo hàng qua slice (trước đọc từng byte), thu
+  nhỏ và hoán màu GDI gọn hơn; vòng hình trừ thời gian chụp/nén/gửi
+  khỏi nhịp chờ nên fps đúng mục tiêu; buffer JPEG/ô lưới/WebSocket
+  tái dùng, khung đầy đủ không sao chép thừa.
+- Sửa lỗi đọc clipboard có thể vượt bộ nhớ khi dữ liệu thiếu ký tự
+  kết thúc; gõ chữ Unicode không cấp phát mỗi ký tự; tiếng host
+  không sao chép thêm một lần.
+- Cửa sổ đẹp căn giữa màn hình, cố định kích thước không kéo giãn
+  làm lệch bố cục.
+
 ## Bản 11.0 — chụp màn hình DXGI như app lớn
 
 - Chụp màn hình bằng DXGI Desktop Duplication (đường chụp của

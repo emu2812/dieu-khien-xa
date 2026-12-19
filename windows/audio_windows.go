@@ -345,7 +345,8 @@ func (r *resampler) push(mono []float32) [][]byte {
 		if need+1 >= float64(len(r.buf)) {
 			break
 		}
-		pcm := make([]byte, audioChunkSamples*2)
+		pcm := make([]byte, 1+audioChunkSamples*2)
+		pcm[0] = 0x03 // tiền tố binary tiếng host, main gửi thẳng
 		for i := 0; i < audioChunkSamples; i++ {
 			p := r.pos + float64(i)*r.step
 			idx := int(p)
@@ -356,7 +357,7 @@ func (r *resampler) push(mono []float32) [][]byte {
 			} else if v < -1 {
 				v = -1
 			}
-			binary.LittleEndian.PutUint16(pcm[i*2:], uint16(int16(v*32767)))
+			binary.LittleEndian.PutUint16(pcm[1+i*2:], uint16(int16(v*32767)))
 		}
 		chunks = append(chunks, pcm)
 		r.pos += float64(audioChunkSamples) * r.step

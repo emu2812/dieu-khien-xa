@@ -160,6 +160,7 @@ func captureGDILocked(mon monitorRect) (*image.RGBA, error) {
 	pix := img.Pix
 	for i := 0; i+3 < len(pix); i += 4 {
 		pix[i], pix[i+2] = pix[i+2], pix[i]
+		pix[i+3] = 255
 	}
 	return img, nil
 }
@@ -205,7 +206,10 @@ func scaleDown(src *image.RGBA, maxW int) *image.RGBA {
 		for x := 0; x < nw; x++ {
 			si := srcRow + scaleMap[x]
 			di := dstRow + x*4
-			copy(dst.Pix[di:di+4], src.Pix[si:si+4])
+			dst.Pix[di] = src.Pix[si]
+			dst.Pix[di+1] = src.Pix[si+1]
+			dst.Pix[di+2] = src.Pix[si+2]
+			dst.Pix[di+3] = 255
 		}
 	}
 	return dst

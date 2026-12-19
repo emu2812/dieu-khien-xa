@@ -304,8 +304,13 @@ func doText(s string) {
 		case '\t':
 			evs = append(evs, keyEv(0x09, 0, 0), keyEv(0x09, 0, keyUpFlag))
 		default:
-			for _, u := range utf16.Encode([]rune{r}) {
-				evs = append(evs, keyEv(0, u, keyUnicode), keyEv(0, u, keyUnicode|keyUpFlag))
+			if r < 0x10000 {
+				evs = append(evs, keyEv(0, uint16(r), keyUnicode), keyEv(0, uint16(r), keyUnicode|keyUpFlag))
+			} else {
+				r1, r2 := utf16.EncodeRune(r)
+				evs = append(evs,
+					keyEv(0, uint16(r1), keyUnicode), keyEv(0, uint16(r1), keyUnicode|keyUpFlag),
+					keyEv(0, uint16(r2), keyUnicode), keyEv(0, uint16(r2), keyUnicode|keyUpFlag))
 			}
 		}
 		if len(evs) >= 256 {

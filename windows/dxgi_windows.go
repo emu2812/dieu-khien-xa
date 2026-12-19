@@ -358,17 +358,20 @@ func captureDXGILocked(mon monitorRect) (*image.RGBA, bool) {
 		if y1 > dxgiSt.h {
 			y1 = dxgiSt.h
 		}
+		// Nhìn vùng staging như slice byte rồi sao chép theo hàng,
+		// hoán R/B bằng phép toán 32-bit: nhanh hơn nhiều lần so với
+		// đọc từng byte qua unsafe.Pointer.
+		src := unsafe.Slice((*byte)(unsafe.Pointer(mapped.data)),
+			int(mapped.rowPitch)*dxgiSt.h)
 		for y := y0; y < y1; y++ {
-			srcRow := mapped.data + uintptr(y)*uintptr(mapped.rowPitch)
-			dstRow := y * img.Stride
-			for x := x0; x < x1; x++ {
-				si := srcRow + uintptr(x*4)
-				di := dstRow + x*4
-				// BGRA -> RGBA
-				img.Pix[di] = *(*byte)(unsafe.Pointer(si + 2))
-				img.Pix[di+1] = *(*byte)(unsafe.Pointer(si + 1))
-				img.Pix[di+2] = *(*byte)(unsafe.Pointer(si))
-				img.Pix[di+3] = 255
+			srcRow := y*int(mapped.rowPitch) + x0*4
+			dstRow := y*img.Stride + x0*4
+			n := (x1 - x0) * 4
+			copy(img.Pix[dstRow:dstRow+n], src[srcRow:srcRow+n])
+			row := img.Pix[dstRow : dstRow+n]
+			for i := 0; i+3 < len(row); i += 4 {
+				row[i], row[i+2] = row[i+2], row[i]
+				row[i+3] = 255
 			}
 		}
 	}

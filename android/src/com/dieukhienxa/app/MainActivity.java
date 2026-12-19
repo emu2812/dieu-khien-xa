@@ -1064,11 +1064,20 @@ public class MainActivity extends Activity {
     private final Runnable statusTicker = new Runnable() {
         @Override public void run() {
             boolean access = ControlAccessibilityService.isEnabled();
-            accessBtn.setVisibility(access ? View.GONE : View.VISIBLE);
-            startBtn.setVisibility(HostService.running
-                    ? View.GONE : View.VISIBLE);
-            stopBtn.setVisibility(HostService.running
-                    ? View.VISIBLE : View.GONE);
+            // Chỉ đổi visibility khi thật sự đổi: setVisibility mỗi giây
+            // gây đo/vẽ lại giao diện vô ích.
+            int accessVis = access ? View.GONE : View.VISIBLE;
+            if (accessBtn.getVisibility() != accessVis) {
+                accessBtn.setVisibility(accessVis);
+            }
+            int startVis = HostService.running ? View.GONE : View.VISIBLE;
+            if (startBtn.getVisibility() != startVis) {
+                startBtn.setVisibility(startVis);
+            }
+            int stopVis = HostService.running ? View.VISIBLE : View.GONE;
+            if (stopBtn.getVisibility() != stopVis) {
+                stopBtn.setVisibility(stopVis);
+            }
             sendFileBtn.setEnabled(HostService.running && HostService.peerApproved);
             if (sendFolderBtn != null) sendFolderBtn.setEnabled(
                     HostService.running && HostService.peerApproved);
@@ -1083,8 +1092,11 @@ public class MainActivity extends Activity {
                 showHistoryDialog();
             }
             if (acceptRow != null) {
-                acceptRow.setVisibility(HostService.pendingAccept
-                        ? View.VISIBLE : View.GONE);
+                int acceptVis = HostService.pendingAccept
+                        ? View.VISIBLE : View.GONE;
+                if (acceptRow.getVisibility() != acceptVis) {
+                    acceptRow.setVisibility(acceptVis);
+                }
             }
             if (hostChatBox != null) {
                 // Chat nằm trong Thêm; khối Thêm đóng/mở quyết định hiện.
@@ -1104,8 +1116,10 @@ public class MainActivity extends Activity {
                     batteryBtn.setText(batteryText);
                 }
             }
-            hostStatus.setVisibility(HostService.running
-                    ? View.VISIBLE : View.GONE);
+            int hostVis = HostService.running ? View.VISIBLE : View.GONE;
+            if (hostStatus.getVisibility() != hostVis) {
+                hostStatus.setVisibility(hostVis);
+            }
             if (HostService.running) {
                 String hostText = HostService.status
                         + "\nĐang xem: " + HostService.viewers

@@ -256,3 +256,19 @@ thì ký bằng khóa cố định để cài đè bản cũ; không có secret 
   yếu; Rect ghép ô tái dùng; move gộp 60 gói/giây dùng chung cho
   trackpad và kéo giữ.
 - Nối lại hai phía: giãn ngẫu nhiên ±25% quanh backoff, trần 15 giây.
+
+## Rà soát tối ưu hết mức (11.1, versionCode 18)
+- Khung hình: buffer JPEG gửi thẳng không copy trung gian; không thu
+  nhỏ/không đệm hàng thì dùng thẳng bitmap chụp; WebSocket tái dùng
+  buffer khung và mask theo khối 8 byte; trần tổng message phân mảnh
+  64MB chống phình bộ nhớ.
+- Viewer: hộp thư khung 48 gói đủ một đợt ô lưới, vẽ UI gộp tối đa
+  ~60 lần/giây, kiểm biên ô lưới, chữ thu phóng/độ trễ chỉ vẽ lại khi
+  đổi, hàng đợi tiếng ngắn hơn đỡ trễ.
+- Tiếng/micro: im lặng không gửi PCM, đỡ mạng/pin; hàng đợi micro
+  phía host ngắn hơn.
+- File: đóng luồng nhận cũ khi trùng id, báo tiến độ file không rõ
+  dung lượng theo ~4MB, tên file lọc ký tự điều khiển, nén thư mục
+  trần 10.000 file; duyệt file trần 500 mục, chat trần 2.000 ký tự.
+- Màn hình chính: vòng trạng thái 1 giây chỉ đổi visibility khi thật
+  sự đổi. Chất lượng Rõ nét nhịp khung 100ms thay 125ms.

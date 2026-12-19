@@ -386,10 +386,7 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 		audioStop = stop
 		go func() {
 			err := streamAudio(stop, func(pcm []byte) error {
-				payload := make([]byte, 1+len(pcm))
-				payload[0] = 0x03
-				copy(payload[1:], pcm)
-				return ws.writeBinary(payload)
+				return ws.writeBinary(pcm) // đã kèm tiền tố 0x03
 			})
 			audioMu.Lock()
 			if audioStop == stop {
@@ -808,15 +805,26 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 	var lastSent time.Time
 	var lastFull time.Time
 	var prevTiles []uint64
+	var tileScratch []uint64
 	prevFrameW, prevFrameH, prevQMax, prevQJPG := 0, 0, 0, 0
 	wasPeer := false
 	lastForce := forceFrame.Load()
 	staticStreak := 0
 	var jpegBuf bytes.Buffer
 	adaptReset()
+	var lastTick time.Time
 	for {
 		_, _, gap := effectiveQuality()
 		wait := gap
+		if !lastTick.IsZero() {
+			// Nhịp tính từ đầu vòng trước: chụp+nén+gửi đã tốn một
+			// phần gap thì chỉ chờ phần còn lại, fps đúng mục tiêu.
+			if elapsed := time.Since(lastTick); elapsed < gap {
+				wait = gap - elapsed
+			} else {
+				wait = time.Millisecond
+			}
+		}
 		if staticStreak > 24 {
 			wait = 500 * time.Millisecond // màn hình tĩnh lâu: kiểm thưa, đỡ CPU
 		}
@@ -826,6 +834,7 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 		case err := <-done:
 			return err
 		case <-time.After(wait):
+			lastTick = time.Now()
 			if !peerOn.Load() {
 				staticStreak = 0
 				wasPeer = false
@@ -868,22 +877,20 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 			staticStreak = 0
 			small := scaleDown(img, qMax)
 			cols, rows := tileGrid(fw, fh)
-			tiles := tileHashes(small, cols, rows)
+			tiles := tileHashesInto(small, cols, rows, tileScratch)
 			sendStart := time.Now()
 			sentBytes := 0
 			if needFull {
 				buf := &jpegBuf
 				buf.Reset()
+				buf.WriteByte(0x01) // khung đầy đủ JPEG
 				if err := jpeg.Encode(buf, small, &jpeg.Options{Quality: qJPG}); err != nil {
 					continue
 				}
-				payload := make([]byte, 1+buf.Len())
-				payload[0] = 0x01 // khung đầy đủ JPEG
-				copy(payload[1:], buf.Bytes())
-				if err := ws.writeBinary(payload); err != nil {
+				if err := ws.writeBinary(buf.Bytes()); err != nil {
 					return err
 				}
-				sentBytes = len(payload)
+				sentBytes = buf.Len()
 				lastFull = now
 			} else {
 				changed := 0
@@ -897,17 +904,16 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 				}
 				if changed*5 > len(tiles)*3 {
 					// Hơn 60% ô đổi: gửi khung đầy đủ rẻ hơn nhiều ô lẻ.
-					var buf bytes.Buffer
-					if err := jpeg.Encode(&buf, small, &jpeg.Options{Quality: qJPG}); err != nil {
+					buf := &jpegBuf
+					buf.Reset()
+					buf.WriteByte(0x01)
+					if err := jpeg.Encode(buf, small, &jpeg.Options{Quality: qJPG}); err != nil {
 						continue
 					}
-					payload := make([]byte, 1+buf.Len())
-					payload[0] = 0x01
-					copy(payload[1:], buf.Bytes())
-					if err := ws.writeBinary(payload); err != nil {
+					if err := ws.writeBinary(buf.Bytes()); err != nil {
 						return err
 					}
-					sentBytes = len(payload)
+					sentBytes = buf.Len()
 					lastFull = now
 				} else {
 					for i := range tiles {
@@ -926,6 +932,7 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 				}
 			}
 			adaptObserve(time.Since(sendStart), sentBytes)
+			tileScratch = prevTiles
 			prevTiles = tiles
 			prevFrameW, prevFrameH, prevQMax, prevQJPG = fw, fh, qMax, qJPG
 			lastHash = h

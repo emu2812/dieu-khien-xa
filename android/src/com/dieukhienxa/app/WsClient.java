@@ -49,6 +49,7 @@ public final class WsClient {
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final ReentrantLock sendLock = new ReentrantLock();
     private final byte[] maskBuf = new byte[4]; // chỉ đụng khi giữ sendLock
+    private byte[] frameBuf = new byte[64 * 1024]; // tái dùng, chỉ đụng khi giữ sendLock
     // Cipher tạo mới mỗi gói rất tốn (gói hình/tiếng/chạm liên tục):
     // mỗi luồng giữ một Cipher riêng, init lại mỗi lần dùng.
     private final ThreadLocal<Cipher> cipherLocal = new ThreadLocal<>();
@@ -92,7 +93,8 @@ public final class WsClient {
         if (encKey == null) return;
         sendLock.lock();
         try {
-            sendFrameLocked(0x1, "{\"t\":\"enc-on\"}".getBytes(StandardCharsets.UTF_8));
+            byte[] m = "{\"t\":\"enc-on\"}".getBytes(StandardCharsets.UTF_8);
+            sendFrameLocked(0x1, m, m.length);
             encActive.set(true);
         } finally {
             sendLock.unlock();
@@ -134,11 +136,15 @@ public final class WsClient {
 
     /** Bọc [prefix]+nonce12+ciphertext; null nếu lỗi (bỏ tin, không gửi thường). */
     private byte[] encryptPayload(byte[] plain, int prefix) {
+        return encryptPayload(plain, plain.length, prefix);
+    }
+
+    private byte[] encryptPayload(byte[] plain, int len, int prefix) {
         if (encKey == null) return null;
         try {
             byte[] nonce = new byte[12];
             random.nextBytes(nonce);
-            byte[] ct = encCrypt(Cipher.ENCRYPT_MODE, nonce, plain, 0, plain.length);
+            byte[] ct = encCrypt(Cipher.ENCRYPT_MODE, nonce, plain, 0, len);
             byte[] out = new byte[prefix + 12 + ct.length];
             System.arraycopy(nonce, 0, out, prefix, 12);
             System.arraycopy(ct, 0, out, prefix + 12, ct.length);
@@ -262,24 +268,31 @@ public final class WsClient {
         sendFrame(0x1, text.getBytes(StandardCharsets.UTF_8));
     }
 
-    public void sendBinary(byte[] data) {
+    public void sendBinary(byte[] data) { sendBinary(data, data.length); }
+
+    /** Gửi len byte đầu của data (buffer tái dùng của phía gọi, đồng bộ). */
+    public void sendBinary(byte[] data, int len) {
         // Đang mã hóa mà phía gửi bị tắt (chỉ-xem): bỏ binary, không gửi thường.
         if (encActive.get() && !sendEncEnabled.get()) return;
         if (encActive.get()) {
-            byte[] msg = encryptPayload(data, 1);
+            byte[] msg = encryptPayload(data, len, 1);
             if (msg != null) {
                 msg[0] = (byte) 0xEE;
-                sendFrame(0x2, msg);
+                sendFrame(0x2, msg, msg.length);
             }
             return;
         }
-        sendFrame(0x2, data);
+        sendFrame(0x2, data, len);
     }
 
     private void sendFrame(int opcode, byte[] payload) {
+        sendFrame(opcode, payload, payload.length);
+    }
+
+    private void sendFrame(int opcode, byte[] payload, int len) {
         sendLock.lock();
         try {
-            sendFrameLocked(opcode, payload);
+            sendFrameLocked(opcode, payload, len);
         } finally {
             sendLock.unlock();
         }
@@ -287,12 +300,14 @@ public final class WsClient {
 
     /** Dựng khung vào đúng một mảng rồi ghi một lần (không ByteArrayOutputStream,
      *  không ghi từng byte, không copy thêm). Chỉ gọi khi giữ sendLock. */
-    private void sendFrameLocked(int opcode, byte[] payload) {
+    private void sendFrameLocked(int opcode, byte[] payload, int len) {
         if (closed.get() || out == null) return;
         try {
-            int len = payload.length;
             int headerLen = len < 126 ? 6 : len <= 0xFFFF ? 8 : 14;
-            byte[] frame = new byte[headerLen + len];
+            if (frameBuf.length < headerLen + len) {
+                frameBuf = new byte[headerLen + len];
+            }
+            byte[] frame = frameBuf;
             frame[0] = (byte) (0x80 | opcode);
             int i = 1;
             if (len < 126) {
@@ -308,10 +323,34 @@ public final class WsClient {
             random.nextBytes(maskBuf);
             System.arraycopy(maskBuf, 0, frame, i, 4);
             i += 4;
-            for (int j = 0; j < len; j++) {
+            // Mask theo khối 8 byte (mẫu mask 4 byte lặp hai lần).
+            long mask8 = ((long) (maskBuf[0] & 0xFF) << 56)
+                    | ((long) (maskBuf[1] & 0xFF) << 48)
+                    | ((long) (maskBuf[2] & 0xFF) << 40)
+                    | ((long) (maskBuf[3] & 0xFF) << 32)
+                    | ((long) (maskBuf[0] & 0xFF) << 24)
+                    | ((long) (maskBuf[1] & 0xFF) << 16)
+                    | ((long) (maskBuf[2] & 0xFF) << 8)
+                    | (maskBuf[3] & 0xFF);
+            int j = 0;
+            for (; j + 8 <= len; j += 8) {
+                long v = ((long) (payload[j] & 0xFF) << 56)
+                        | ((long) (payload[j + 1] & 0xFF) << 48)
+                        | ((long) (payload[j + 2] & 0xFF) << 40)
+                        | ((long) (payload[j + 3] & 0xFF) << 32)
+                        | ((long) (payload[j + 4] & 0xFF) << 24)
+                        | ((long) (payload[j + 5] & 0xFF) << 16)
+                        | ((long) (payload[j + 6] & 0xFF) << 8)
+                        | (payload[j + 7] & 0xFF);
+                v ^= mask8;
+                for (int k = 7; k >= 0; k--) {
+                    frame[i + j + (7 - k)] = (byte) (v >>> (8 * k));
+                }
+            }
+            for (; j < len; j++) {
                 frame[i + j] = (byte) (payload[j] ^ maskBuf[j & 3]);
             }
-            out.write(frame);
+            out.write(frame, 0, headerLen + len);
             out.flush();
         } catch (IOException e) {
             closeInternal("Gửi lỗi: " + e.getMessage());
@@ -364,9 +403,19 @@ public final class WsClient {
                             fragments.write(payload);
                             fragmentOpcode = opcode;
                         }
+                        // Trần tổng phân mảnh: máy chủ/gói hỏng không
+                        // làm phình bộ nhớ vô hạn (trước đây không trần).
+                        if (fragments != null
+                                && fragments.size() > 64 * 1024 * 1024) {
+                            throw new IOException("Message phân mảnh quá lớn");
+                        }
                         break;
                     case 0x0: // continuation
                         if (fragments != null) {
+                            if (fragments.size() + payload.length
+                                    > 64 * 1024 * 1024) {
+                                throw new IOException("Message phân mảnh quá lớn");
+                            }
                             fragments.write(payload);
                             if (fin) {
                                 deliver(fragmentOpcode, fragments.toByteArray());
@@ -453,7 +502,7 @@ public final class WsClient {
             try { locked = sendLock.tryLock(100, TimeUnit.MILLISECONDS); }
             catch (InterruptedException e) { Thread.currentThread().interrupt(); }
             if (locked) {
-                try { sendFrameLocked(0x8, new byte[0]); }
+                try { sendFrameLocked(0x8, new byte[0], 0); }
                 catch (Exception ignored) { }
                 finally { sendLock.unlock(); }
             }
