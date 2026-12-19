@@ -190,3 +190,19 @@ thì ký bằng khóa cố định để cài đè bản cũ; không có secret 
 - **Danh bạ online**: POST /api/online từng máy đã lưu trên luồng
   nền, hiện 🟢/⚪ trước tên máy; kiểm tra khi mở màn hình chính và
   khi danh bạ thay đổi.
+
+## Gọn hơn nữa (10.1, versionCode 14)
+- Màn hình điều khiển mặc định chỉ hiện màn hình máy kia hết bề
+  ngang + một hàng duy nhất: trạng thái ngắn (gồm vai trò điều
+  khiển/chỉ xem) + nút Thêm + nút Ngắt. Hàng Back/Home/Gần đây/
+  Chuột phải/Cuộn, ô gõ chữ, Enter/⌫ và mọi phần phụ (file, tiếng,
+  chất lượng, chat…) thu sau nút Thêm, bấm mới hiện. Không bỏ
+  chức năng nào.
+- Màn hình chính giữ hai khối "Máy của tôi" / "Hỗ trợ người khác",
+  giảm chữ, khoảng cách và nút phụ; danh bạ chỉ hiện máy đã lưu,
+  ô đặt tên + lưu danh bạ thu vào Thêm.
+- Nguyên tắc chốt: bỏ cái thừa, phụ ẩn sau một nút Thêm duy nhất
+  mỗi khối, chính là trọng tâm. Màn hình chính chỉ mã/mật khẩu/
+  nút chính nổi bật: trợ năng đã bật thì ẩn nút, Bắt đầu/Dừng chỉ
+  hiện một nút theo trạng thái, trạng thái chỉ hiện khi đang chia
+  sẻ, chat phía host thu vào Thêm, xóa chữ giải thích thừa.

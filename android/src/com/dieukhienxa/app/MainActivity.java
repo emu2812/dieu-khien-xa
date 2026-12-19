@@ -186,10 +186,10 @@ public class MainActivity extends Activity {
     private Button button(String s) {
         Button b = new Button(this);
         b.setText(s);
-        b.setTextSize(14);
+        b.setTextSize(13);
         b.setMinHeight(0);
         b.setMinimumHeight(0);
-        b.setPadding(10, 10, 10, 10);
+        b.setPadding(8, 6, 8, 6);
         return b;
     }
 
@@ -219,7 +219,7 @@ public class MainActivity extends Activity {
             box.setVisibility(show ? View.VISIBLE : View.GONE);
             head.setText(title + (show ? " ▴" : " ▾"));
         });
-        root.addView(head, lp(10));
+        root.addView(head, lp(6));
         root.addView(box);
     }
 
@@ -227,21 +227,21 @@ public class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(28, 24, 28, 24);
+        root.setPadding(16, 12, 16, 12);
         scroll.addView(root);
 
-        TextView title = label("Điều Khiển Xa", 22, true);
+        TextView title = label("Điều Khiển Xa", 18, true);
 
         // ---- Cập nhật ----
         LinearLayout updateRow = new LinearLayout(this);
         updateRow.addView(title);
         updateRow.setOrientation(LinearLayout.HORIZONTAL);
         updateRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView versionView = label("  v" + currentVersionName(), 13, false);
+        TextView versionView = label("  v" + currentVersionName(), 12, false);
         LinearLayout.LayoutParams vp = new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         updateRow.addView(versionView, vp);
-        updateBtn = button("⬆ Cập nhật");
+        updateBtn = button("Cập nhật");
         updateBtn.setOnClickListener(v -> checkUpdate(false));
         updateRow.addView(updateBtn);
         root.addView(updateRow, lp(0));
@@ -253,9 +253,6 @@ public class MainActivity extends Activity {
         installUpdateBtn.setOnClickListener(v -> downloadAndInstall());
         root.addView(installUpdateBtn, lp(8));
 
-        root.addView(label("Hai việc duy nhất: cho máy khác điều khiển "
-                + "điện thoại này, hoặc điều khiển máy khác.", 13, false), lp(10));
-
         hostSection = new LinearLayout(this);
         hostSection.setOrientation(LinearLayout.VERTICAL);
         root.addView(hostSection);
@@ -264,23 +261,21 @@ public class MainActivity extends Activity {
         root.addView(viewerSection);
 
         // ---- Host section ----
-        hostSection.addView(label("Máy của tôi", 17, true), lp(18));
-        hostSection.addView(label("Cho máy khác điều khiển điện thoại này. "
-                + "Miễn phí hoàn toàn · Không giới hạn thời gian phiên",
-                13, false), lp(2));
+        hostSection.addView(label("Máy của tôi", 15, true), lp(10));
 
-        codeView = label("", 38, true);
+        codeView = label("", 32, true);
         codeView.setGravity(Gravity.CENTER);
         codeView.setLetterSpacing(0.15f);
         hostSection.addView(codeView, lp(8));
-        passView = label("", 24, true);
+        passView = label("", 20, true);
         passView.setGravity(Gravity.CENTER);
         passView.setLetterSpacing(0.15f);
         hostSection.addView(passView, lp(4));
 
-        modeView = label("", 13, true);
+        modeView = label("", 12, true);
         modeView.setGravity(Gravity.CENTER);
-        hostSection.addView(modeView, lp(8));
+        modeView.setVisibility(View.GONE);
+        hostSection.addView(modeView, lp(4));
         refreshCodeViews();
 
         LinearLayout hostMore = new LinearLayout(this);
@@ -435,14 +430,14 @@ public class MainActivity extends Activity {
         hostMore.addView(newCodeBtn, lp(10));
         refreshCodeViews();
 
-        accessBtn = button("1. Bật quyền trợ năng (để máy kia chạm/vuốt được)");
+        accessBtn = button("1. Bật trợ năng");
         accessBtn.setOnClickListener(v -> {
             toast("Tìm “Điều Khiển Xa” rồi bật lên");
             startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
         });
         hostSection.addView(accessBtn, lp(8));
 
-        startBtn = button("2. Bắt đầu chia sẻ màn hình");
+        startBtn = button("2. Bắt đầu chia sẻ");
         startBtn.setOnClickListener(v -> startHost());
         hostSection.addView(startBtn, lp(8));
 
@@ -551,10 +546,10 @@ public class MainActivity extends Activity {
         });
         hostChatRow.addView(hostChatSend);
         hostChatBox.addView(hostChatRow, lp(8));
-        hostSection.addView(hostChatBox);
+        hostMore.addView(hostChatBox);
 
         // ---- Viewer section ----
-        viewerSection.addView(label("Hỗ trợ người khác / Điều khiển máy khác", 17, true), lp(24));
+        viewerSection.addView(label("Hỗ trợ người khác", 15, true), lp(14));
 
         codeInput = new EditText(this);
         codeInput.setHint("Mã 6 số hoặc dán link mời một lần");
@@ -569,7 +564,7 @@ public class MainActivity extends Activity {
         passInput.setTextSize(19);
         viewerSection.addView(passInput, lp(8));
 
-        Button connectBtn = button("Kết nối điều khiển");
+        Button connectBtn = button("Kết nối");
         connectBtn.setOnClickListener(v -> {
             String c = codeInput.getText().toString().trim();
             String p = passInput.getText().toString().trim();
@@ -595,24 +590,21 @@ public class MainActivity extends Activity {
         });
         viewerSection.addView(connectBtn, lp(10));
 
-        LinearLayout addrSection = new LinearLayout(this);
-        addrSection.setOrientation(LinearLayout.VERTICAL);
-        addrSection.addView(label("Danh bạ thiết bị", 15, true), lp(12));
-        viewerSection.addView(addrSection);
-        addrNameInput = new EditText(this);
-        addrNameInput.setHint("Tên máy, ví dụ: Máy tính ở nhà");
-        addrNameInput.setTextSize(15);
-        addrSection.addView(addrNameInput, lp(6));
-        Button saveAddrBtn = button("Lưu mã đang nhập vào danh bạ");
-        saveAddrBtn.setOnClickListener(v -> saveAddress());
-        addrSection.addView(saveAddrBtn, lp(6));
+        // Danh bạ: chỉ các máy đã lưu hiện sẵn (bấm là nối); ô đặt tên
+        // + nút lưu thu vào Thêm cùng Wake-on-LAN/link phụ.
         addressBox = new LinearLayout(this);
         addressBox.setOrientation(LinearLayout.VERTICAL);
-        addrSection.addView(addressBox, lp(6));
+        viewerSection.addView(addressBox, lp(6));
         rebuildAddressBook();
 
-        // ---- Wake-on-LAN (v8) + link web/Windows: một nút Thêm duy nhất ----
         LinearLayout wolSection = collapsible(viewerSection, "Thêm");
+        addrNameInput = new EditText(this);
+        addrNameInput.setHint("Tên máy để lưu danh bạ");
+        addrNameInput.setTextSize(15);
+        wolSection.addView(addrNameInput, lp(6));
+        Button saveAddrBtn = button("Lưu mã đang nhập vào danh bạ");
+        saveAddrBtn.setOnClickListener(v -> saveAddress());
+        wolSection.addView(saveAddrBtn, lp(6));
         wolSection.addView(label("Đánh thức máy tính (Wake-on-LAN)", 15, true), lp(8));
         wolSection.addView(label("Cùng mạng LAN, máy tính đã bật Wake-on-LAN.",
                 12, false), lp(4));
@@ -650,9 +642,8 @@ public class MainActivity extends Activity {
         codeView.setText("Mã: " + code);
         passView.setText("Mật khẩu: " + pass);
         if (modeView != null) {
-            modeView.setText(fixedMode
-                    ? "MÃ CỐ ĐỊNH"
-                    : "Mã ngẫu nhiên");
+            modeView.setText("MÃ CỐ ĐỊNH");
+            modeView.setVisibility(fixedMode ? View.VISIBLE : View.GONE);
         }
         if (newCodeBtn != null) newCodeBtn.setEnabled(!fixedMode);
         refreshQr();
@@ -988,11 +979,11 @@ public class MainActivity extends Activity {
     private final Runnable statusTicker = new Runnable() {
         @Override public void run() {
             boolean access = ControlAccessibilityService.isEnabled();
-            accessBtn.setText(access
-                    ? "1. Quyền trợ năng: ĐÃ BẬT ✓"
-                    : "1. Bật quyền trợ năng (để máy kia chạm/vuốt được)");
-            startBtn.setEnabled(!HostService.running);
-            stopBtn.setEnabled(HostService.running);
+            accessBtn.setVisibility(access ? View.GONE : View.VISIBLE);
+            startBtn.setVisibility(HostService.running
+                    ? View.GONE : View.VISIBLE);
+            stopBtn.setVisibility(HostService.running
+                    ? View.VISIBLE : View.GONE);
             sendFileBtn.setEnabled(HostService.running && HostService.peerApproved);
             if (sendFolderBtn != null) sendFolderBtn.setEnabled(
                     HostService.running && HostService.peerApproved);
@@ -1011,8 +1002,8 @@ public class MainActivity extends Activity {
                         ? View.VISIBLE : View.GONE);
             }
             if (hostChatBox != null) {
-                hostChatBox.setVisibility(HostService.running
-                        ? View.VISIBLE : View.GONE);
+                // Chat nằm trong Thêm; khối Thêm đóng/mở quyết định hiện.
+                hostChatBox.setVisibility(View.VISIBLE);
                 if (!HostService.chatLog.equals(lastChatShown)) {
                     lastChatShown = HostService.chatLog;
                     hostChatLog.setText(HostService.chatLog.isEmpty()
@@ -1024,13 +1015,13 @@ public class MainActivity extends Activity {
                         ? "Chạy nền: ĐÃ BỎ QUA TỐI ƯU PIN ✓"
                         : "Cho phép chạy nền (bỏ qua tối ưu pin)");
             }
+            hostStatus.setVisibility(HostService.running
+                    ? View.VISIBLE : View.GONE);
             if (HostService.running) {
-                hostStatus.setText("Trạng thái: " + HostService.status
+                hostStatus.setText(HostService.status
                         + "\n👀 Người đang xem: " + HostService.viewers
                         + (HostService.fileStatus.isEmpty()
                                 ? "" : "\n" + HostService.fileStatus));
-            } else {
-                hostStatus.setText("Trạng thái: chưa chia sẻ");
             }
             ui.postDelayed(this, 1000);
         }

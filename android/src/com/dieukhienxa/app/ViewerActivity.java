@@ -32,6 +32,7 @@ import android.print.PrintAttributes;
 import android.print.PrintDocumentAdapter;
 import android.print.PrintDocumentInfo;
 import android.print.PrintManager;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -74,7 +75,6 @@ public class ViewerActivity extends Activity {
     private volatile int viewersCount;
     private volatile boolean remoteEnc;
     private volatile boolean encOnSent;
-    private TextView roleBanner;
     private final List<Button> controlBtns = new ArrayList<>();
     private volatile Bitmap lastFrame;
     // Đợt 6 (v11): khung ghép ô lưới 0x05 — bitmap giữ khung trước,
@@ -230,22 +230,44 @@ public class ViewerActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.BLACK);
 
+        // 10.1: mặc định chỉ màn hình máy kia + một hàng duy nhất
+        // (trạng thái ngắn + Thêm + Ngắt). Mọi nút phím/ô gõ chữ và
+        // phần phụ nằm sau nút Thêm, bấm mới hiện.
+        LinearLayout moreBox = new LinearLayout(this);
+        moreBox.setOrientation(LinearLayout.VERTICAL);
+        moreBox.setVisibility(View.GONE);
+
+        LinearLayout topRow = new LinearLayout(this);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
         statusView = new TextView(this);
         statusView.setTextColor(Color.WHITE);
-        statusView.setTextSize(13);
-        statusView.setPadding(16, 8, 16, 4);
+        statusView.setTextSize(12);
+        statusView.setSingleLine(true);
+        statusView.setEllipsize(TextUtils.TruncateAt.END);
+        statusView.setPadding(10, 4, 6, 4);
         statusView.setText(invite != null
-                ? "Đang vào bằng link mời một lần (mã " + code + ")…"
+                ? "Đang vào bằng link mời (mã " + code + ")…"
                 : "Đang kết nối mã " + code + "…");
-        root.addView(statusView);
+        topRow.addView(statusView, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        Button moreBtn = smallBtn("Thêm ▾", btn -> {
+            boolean show = moreBox.getVisibility() != View.VISIBLE;
+            moreBox.setVisibility(show ? View.VISIBLE : View.GONE);
+            ((Button) btn).setText(show ? "Thu gọn ▴" : "Thêm ▾");
+        });
+        moreBtn.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
+        topRow.addView(moreBtn);
+        Button disconnectBtn = smallBtn("Ngắt", btn -> finish());
+        disconnectBtn.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
+        topRow.addView(disconnectBtn);
+        root.addView(topRow);
 
-        // Đợt 4 (v9): banner vai trò — chỉ-xem phải hiện thật rõ.
-        roleBanner = new TextView(this);
-        roleBanner.setTextSize(14);
-        roleBanner.setGravity(Gravity.CENTER);
-        roleBanner.setPadding(16, 6, 16, 6);
-        roleBanner.setVisibility(View.GONE);
-        root.addView(roleBanner);
+        // Vai trò (điều khiển/chỉ xem) gộp vào dòng trạng thái ở trên,
+        // không còn banner riêng chiếm chiều cao màn hình.
 
         FrameLayout frame = new FrameLayout(this);
         LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(
@@ -267,7 +289,7 @@ public class ViewerActivity extends Activity {
         row1.addView(ctrlBtn("Chuột phải", v -> sendBtn("right")));
         row1.addView(ctrlBtn("Cuộn ↑", v -> sendBtn("scrollup")));
         row1.addView(ctrlBtn("Cuộn ↓", v -> sendBtn("scrolldown")));
-        root.addView(row1);
+        moreBox.addView(row1);
 
         LinearLayout row2 = new LinearLayout(this);
         textInput = new EditText(this);
@@ -287,19 +309,7 @@ public class ViewerActivity extends Activity {
         }));
         row2.addView(ctrlBtn("Enter", v -> sendKey("Enter")));
         row2.addView(ctrlBtn("⌫", v -> sendKey("Backspace")));
-        root.addView(row2);
-
-        LinearLayout moreBox = new LinearLayout(this);
-        moreBox.setOrientation(LinearLayout.VERTICAL);
-        moreBox.setVisibility(View.GONE);
-        Button moreBtn = smallBtn("Thêm ▾ (file, tiếng, chất lượng, chat…)", v -> {
-            boolean show = moreBox.getVisibility() != View.VISIBLE;
-            moreBox.setVisibility(show ? View.VISIBLE : View.GONE);
-            ((Button) v).setText(show ? "Thu gọn ▴" : "Thêm ▾ (file, tiếng, chất lượng, chat…)");
-        });
-        LinearLayout moreRow = new LinearLayout(this);
-        moreRow.addView(moreBtn);
-        root.addView(moreRow);
+        moreBox.addView(row2);
 
         LinearLayout row3 = new LinearLayout(this);
         row3.addView(ctrlBtn("📁 Gửi file", v -> pickFile()));
@@ -906,21 +916,11 @@ public class ViewerActivity extends Activity {
 
     /** Cập nhật banner vai trò + khóa/mở nút điều khiển theo quyền (v9). */
     private void applyRoleUi() {
-        if (roleBanner != null) {
-            roleBanner.setVisibility(View.VISIBLE);
-            if (control) {
-                roleBanner.setText("🎮 Bạn đang điều khiển • "
-                        + viewersCount + " người xem");
-                roleBanner.setBackgroundColor(Color.rgb(20, 83, 45));
-                roleBanner.setTextColor(Color.WHITE);
-            } else {
-                roleBanner.setText("👁 CHỈ XEM • " + viewersCount
-                        + " người xem — người vào trước đang điều khiển, "
-                        + "bạn không chạm/gửi file/micro được (chat vẫn gửi được)");
-                roleBanner.setBackgroundColor(Color.rgb(154, 52, 18));
-                roleBanner.setTextColor(Color.WHITE);
-            }
-        }
+        // 10.1: vai trò hiện ngay trên dòng trạng thái duy nhất.
+        setStatus(control
+                ? "🎮 Đang điều khiển • " + viewersCount + " người xem"
+                : "👁 CHỈ XEM • " + viewersCount
+                        + " người xem (chat vẫn gửi được)");
         for (Button b : controlBtns) b.setEnabled(control);
         if (textInput != null) textInput.setEnabled(control);
         if (control) updateScreenBtn();

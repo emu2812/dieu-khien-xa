@@ -85,7 +85,8 @@ const PAGE = `<!DOCTYPE html>
     <canvas id="screenCanvas" style="width:100%;height:auto;max-height:calc(100vh - 150px);object-fit:contain;display:none;pointer-events:none"></canvas>
   </div>
 
-  <div class="card">
+  <details class="card">
+    <summary>Thêm</summary>
     <div class="btns">
       <button data-btn="back">◀ Quay lại</button>
       <button data-btn="home">⌂ Màn hình chính</button>
@@ -103,8 +104,7 @@ const PAGE = `<!DOCTYPE html>
       <button id="btnText" class="primary">Gửi chữ</button>
     </div>
     <div class="btns keys" id="keyBtns"></div>
-    <div class="hint" style="margin-top:10px">Mẹo: khi đã kết nối, gõ phím trên bàn phím máy này cũng gửi sang máy kia (trừ khi đang gõ trong ô nhập ở trên).</div>
-  </div>
+  </details>
 
   <details class="card">
     <summary>Truyền file và âm thanh</summary>
@@ -1149,6 +1149,17 @@ const PAGE = `<!DOCTYPE html>
     if (connected) setStatus("Đang điều khiển máy kia.", "on");
   }
   window.__dkxOnTile = onTile;
+
+  // Gọn tối đa: mọi mục phụ gom vào một nút Thêm duy nhất
+  (function () {
+    var main = document.querySelector("main");
+    var more = document.createElement("details");
+    more.className = "card";
+    more.innerHTML = "<summary>Thêm</summary>";
+    var cards = Array.prototype.slice.call(document.querySelectorAll("details.card"));
+    cards.forEach(function (c) { more.appendChild(c); c.style.marginTop = "6px"; });
+    main.appendChild(more);
+  })();
   fetch("/api/version").then(function(r){return r.json();}).then(function(v){
     $("versionInfo").textContent = "Phiên bản mới nhất (đồng bộ tự động): Android " + v.android.versionName + " · Windows " + v.windows.version + ". Trong mỗi app đều có nút/lệnh cập nhật lên bản này.";
   }).catch(function(){ $("versionInfo").textContent = ""; });
