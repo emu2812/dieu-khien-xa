@@ -297,10 +297,20 @@ const PAGE = `<!DOCTYPE html>
         frames++;
         var url2 = URL.createObjectURL(new Blob([jpg], { type: "image/jpeg" }));
         var img = $("screen");
-        img.onload = function () { if (lastUrl) URL.revokeObjectURL(lastUrl); lastUrl = url2; };
+        img.onload = function () {
+          if (lastUrl) URL.revokeObjectURL(lastUrl); lastUrl = url2;
+          var cv = $("screenCanvas");
+          if (img.naturalWidth) {
+            if (cv.width !== img.naturalWidth || cv.height !== img.naturalHeight) {
+              cv.width = img.naturalWidth; cv.height = img.naturalHeight;
+            }
+            try { cv.getContext("2d").drawImage(img, 0, 0); } catch (e) {}
+            cv.style.display = "block";
+            img.style.display = "none";
+          }
+        };
         img.src = url2;
         img.style.display = "block";
-        $("screenCanvas").style.display = "none";
         $("placeholder").style.display = "none";
         if (connected) setStatus(roleControl ? "Đang điều khiển máy " + code + "."
           : "Đang xem máy " + code + " (chỉ xem).", "on");

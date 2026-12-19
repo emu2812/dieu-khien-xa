@@ -239,3 +239,12 @@ Phiên bản đang chạy hiện ngay ở đầu cửa sổ chương trình và 
 - Chụp màn hình tái dùng DC/bitmap/bộ đệm pixel, hoán đổi màu ngay trong bộ đệm, chụp cả cửa sổ layered (menu/tooltip); hình tĩnh bỏ qua bước thu nhỏ; bộ đệm nén JPEG và ô lưới tái dùng, băm viết thẳng không cấp phát.
 - Chuột/phím gộp một lần SendInput, bỏ giấc ngủ 30-40ms chặn luồng nhận lệnh; gõ chữ theo lô; hai vuốt không chồng nhau. Kết nối tắt Nagle (TCP_NODELAY), frame WebSocket một lần ghi duy nhất, kết nối chết lặng 75 giây tự nối lại.
 - Clipboard chỉ đọc khi nội dung thật sự đổi, thử lại khi bị app khác giữ, cắt chữ dài không vỡ ký tự. Nhận file chặn gửi vượt dung lượng tuyên bố; tắt micro không chặn luồng nhận; âm thanh tái dùng bộ đệm mẫu.
+
+## Bản 10.2 — cửa sổ đẹp, cực đơn giản
+
+Mở chương trình hiện cửa sổ trắng sạch: mã thật lớn ở giữa, mật khẩu,
+trạng thái một dòng, nút Sao chép link / Chạy nền / Cập nhật / Lệnh
+nâng cao. Đóng cửa sổ là chuyển chạy nền với biểu tượng khay hệ thống,
+nhấp đúp biểu tượng mở lại. Console đen chỉ còn là nơi gõ lệnh nâng
+cao (tham số `-console` mở thẳng console như cũ); giao diện cửa sổ lỗi
+thì tự lùi về console.

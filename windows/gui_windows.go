@@ -1,0 +1,240 @@
+package main
+
+// Giao diện cửa sổ đẹp, cực đơn giản (10.2): trắng sạch, mã thật lớn,
+// mật khẩu, trạng thái một dòng, ba nút Sao chép link / Chạy nền /
+// Cập nhật. Win32 thuần qua syscall, không thư viện ngoài.
+// Console vẫn giữ cho lệnh nâng cao; GUI lỗi thì lùi về console.
+
+import (
+	"fmt"
+	"runtime"
+	"sync/atomic"
+	"syscall"
+	"unsafe"
+)
+
+var (
+	gdi32             = syscall.NewLazyDLL("gdi32.dll")
+	procCreateFontW   = gdi32.NewProc("CreateFontW")
+	procCreateSolidBr = gdi32.NewProc("CreateSolidBrush")
+	procSetWindowText = user32.NewProc("SetWindowTextW")
+	procSendMessageW  = user32.NewProc("SendMessageW")
+	procSetTimer      = user32.NewProc("SetTimer")
+	procInvalidate    = user32.NewProc("InvalidateRect")
+	procUpdateWindow  = user32.NewProc("UpdateWindow")
+	procLoadCursorW   = user32.NewProc("LoadCursorW")
+	procSetBkMode     = gdi32.NewProc("SetBkMode")
+	procSetTextColor  = gdi32.NewProc("SetTextColor")
+)
+
+const (
+	wsOverlapped    = 0x00CF0000 // WS_OVERLAPPEDWINDOW
+	wsVisible       = 0x10000000
+	wsChild         = 0x40000000
+	wsTabStop       = 0x00010000
+	ssCenter        = 0x00000001
+	bsPushButton    = 0x00000000
+	bsDefPushButton = 0x00000001
+	wmCommand       = 0x0111
+	wmTimer         = 0x0113
+	wmClose         = 0x0010
+	wmCtlColorStatic = 0x0138
+	wmSetFont       = 0x0030
+	swShow          = 5
+	cwUseDefault    = 0x80000000
+	idcArrow        = 32512
+	transparentBk   = 1
+
+	btnCopyLink   = 2001
+	btnBackground = 2002
+	btnUpdate     = 2003
+	btnConsole    = 2004
+)
+
+var (
+	guiHwnd    atomic.Uintptr
+	guiCode    atomic.Uintptr
+	guiPass    atomic.Uintptr
+	guiStatus  atomic.Uintptr
+	guiStarted atomic.Bool
+	whiteBrush uintptr
+)
+
+func makeFont(size int32, bold bool) uintptr {
+	weight := int32(400)
+	if bold {
+		weight = 700
+	}
+	face := utf16Ptr("Segoe UI")
+	f, _, _ := procCreateFontW.Call(
+		uintptr(uint32(-size)), 0, 0, 0, uintptr(uint32(weight)),
+		0, 0, 0, 0, 0, 0, 0, 0, uintptr(unsafe.Pointer(face)))
+	return f
+}
+
+func guiControl(class, text string, style uintptr, x, y, w, h int, id uintptr, font uintptr) uintptr {
+	hwnd, _, _ := procCreateWindowExW.Call(0,
+		uintptr(unsafe.Pointer(utf16Ptr(class))),
+		uintptr(unsafe.Pointer(utf16Ptr(text))),
+		style, uintptr(int64(x)), uintptr(int64(y)),
+		uintptr(int64(w)), uintptr(int64(h)),
+		guiHwnd.Load(), id, 0, 0)
+	if hwnd != 0 && font != 0 {
+		procSendMessageW.Call(hwnd, wmSetFont, font, 1)
+	}
+	return hwnd
+}
+
+func setText(hwnd uintptr, s string) {
+	if hwnd != 0 {
+		procSetWindowText.Call(hwnd, uintptr(unsafe.Pointer(utf16Ptr(s))))
+	}
+}
+
+var lastGuiText string
+
+func guiRefresh() {
+	code, pass, fixed, _ := snapshotCreds()
+	status := "Đang chờ kết nối"
+	if n := curViewers.Load(); n > 0 {
+		status = fmt.Sprintf("Đang có %d người kết nối", n)
+	}
+	kind := "mã ngẫu nhiên"
+	if fixed {
+		kind = "mã cố định"
+	}
+	key := code + "|" + pass + "|" + status + "|" + kind
+	if key == lastGuiText {
+		return
+	}
+	lastGuiText = key
+	setText(guiCode.Load(), code)
+	setText(guiPass.Load(), "Mật khẩu  "+pass+"   ·   "+kind)
+	setText(guiStatus.Load(), status)
+}
+
+func guiWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
+	switch msg {
+	case wmCommand:
+		switch wParam & 0xFFFF {
+		case btnCopyLink:
+			code, pass, _, _ := snapshotCreds()
+			if setClipboardText(connectLink(code, pass)) {
+				setText(guiStatus.Load(), "Đã sao chép link kết nối")
+				lastGuiText = ""
+			}
+		case btnBackground:
+			hideGuiToBackground()
+		case btnUpdate:
+			go runUpdate()
+		case btnConsole:
+			showConsoleWindow()
+		}
+		return 0
+	case wmTimer:
+		guiRefresh()
+		return 0
+	case wmClose:
+		hideGuiToBackground()
+		return 0
+	case wmCtlColorStatic:
+		procSetBkMode.Call(wParam, transparentBk)
+		procSetTextColor.Call(wParam, 0x00111111)
+		return whiteBrush
+	case wmDestroy:
+		return 0
+	}
+	r, _, _ := procDefWindowProcW.Call(hwnd, msg, wParam, lParam)
+	return r
+}
+
+// hideGuiToBackground ẩn cửa sổ + console, chương trình vẫn chạy nền
+// với biểu tượng khay hệ thống.
+func hideGuiToBackground() {
+	if h := guiHwnd.Load(); h != 0 {
+		procShowWindow.Call(h, swHide)
+	}
+	openLogFile()
+	hideConsole()
+	runningHidden.Store(true)
+	trayBalloon("Điều Khiển Xa", "Đang chạy nền, vẫn chờ kết nối. Nhấp đúp biểu tượng để mở lại.")
+}
+
+// showGuiWindow hiện lại cửa sổ đẹp (từ khay hệ thống).
+func showGuiWindow() {
+	if h := guiHwnd.Load(); h != 0 {
+		procShowWindow.Call(h, swShow)
+		procSetForegroundWin.Call(h)
+		runningHidden.Store(false)
+		lastGuiText = ""
+		guiRefresh()
+		return
+	}
+	showConsoleWindow()
+}
+
+// startGui tạo cửa sổ trên luồng riêng; trả false nếu lỗi để main
+// lùi về console như cũ.
+func startGui() bool {
+	if !guiStarted.CompareAndSwap(false, true) {
+		return guiHwnd.Load() != 0
+	}
+	ready := make(chan bool, 1)
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		whiteBrush, _, _ = procCreateSolidBr.Call(0x00FFFFFF)
+		className := utf16Ptr("DieuKhienXaGui")
+		cursor, _, _ := procLoadCursorW.Call(0, idcArrow)
+		wc := wndClass{
+			style:         0x0003, // CS_HREDRAW | CS_VREDRAW
+			lpfnWndProc:   syscall.NewCallback(guiWndProc),
+			hCursor:       cursor,
+			hbrBackground: whiteBrush,
+			lpszClassName: className,
+		}
+		if r, _, _ := procRegisterClassW.Call(uintptr(unsafe.Pointer(&wc))); r == 0 {
+			ready <- false
+			return
+		}
+		hwnd, _, _ := procCreateWindowExW.Call(0,
+			uintptr(unsafe.Pointer(className)),
+			uintptr(unsafe.Pointer(utf16Ptr("Điều Khiển Xa"))),
+			wsOverlapped|wsVisible,
+			cwUseDefault, cwUseDefault, 440, 540, 0, 0, 0, 0)
+		if hwnd == 0 {
+			ready <- false
+			return
+		}
+		guiHwnd.Store(hwnd)
+		titleFont := makeFont(22, true)
+		codeFont := makeFont(64, true)
+		passFont := makeFont(24, false)
+		smallFont := makeFont(16, false)
+		btnFont := makeFont(17, false)
+
+		guiControl("STATIC", "Điều Khiển Xa", wsChild|wsVisible|ssCenter, 20, 36, 384, 36, 0, titleFont)
+		guiControl("STATIC", "Máy của tôi", wsChild|wsVisible|ssCenter, 20, 86, 384, 24, 0, smallFont)
+		guiCode.Store(guiControl("STATIC", "000000", wsChild|wsVisible|ssCenter, 20, 126, 384, 84, 0, codeFont))
+		guiPass.Store(guiControl("STATIC", "", wsChild|wsVisible|ssCenter, 20, 222, 384, 36, 0, passFont))
+		guiStatus.Store(guiControl("STATIC", "Đang chờ kết nối", wsChild|wsVisible|ssCenter, 20, 272, 384, 26, 0, smallFont))
+		guiControl("BUTTON", "Sao chép link", wsChild|wsVisible|wsTabStop|bsDefPushButton, 52, 330, 320, 48, btnCopyLink, btnFont)
+		guiControl("BUTTON", "Chạy nền", wsChild|wsVisible|wsTabStop|bsPushButton, 52, 390, 152, 44, btnBackground, btnFont)
+		guiControl("BUTTON", "Cập nhật", wsChild|wsVisible|wsTabStop|bsPushButton, 220, 390, 152, 44, btnUpdate, btnFont)
+		guiControl("BUTTON", "Lệnh nâng cao", wsChild|wsVisible|wsTabStop|bsPushButton, 52, 446, 320, 36, btnConsole, smallFont)
+		guiRefresh()
+		procSetTimer.Call(hwnd, 1, 500, 0)
+		procUpdateWindow.Call(hwnd)
+		ready <- true
+		var m msgWin
+		for {
+			r, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
+			if int32(r) <= 0 {
+				break
+			}
+			procTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
+			procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
+		}
+	}()
+	return <-ready
+}

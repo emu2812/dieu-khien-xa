@@ -188,6 +188,7 @@ func main() {
 	initPlatform()
 
 	hidden := false
+	consoleOnly := false
 	var fileArgs []string
 	for _, arg := range os.Args[1:] {
 		switch strings.ToLower(arg) {
@@ -198,6 +199,7 @@ func main() {
 			return
 		case "-console":
 			hidden = false
+			consoleOnly = true
 		default:
 			fileArgs = append(fileArgs, arg)
 		}
@@ -258,6 +260,9 @@ func main() {
 	if !hidden {
 		consoleStarted.Store(true)
 		go consoleCommands()
+		if !consoleOnly && startGui() {
+			hideConsole() // cửa sổ đẹp là mặt chính, console ẩn phía sau
+		}
 	}
 	// Tự kiểm tra bản mới lặng lẽ ở luồng nền, không chặn kết nối.
 	go checkUpdateQuiet()

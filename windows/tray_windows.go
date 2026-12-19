@@ -218,7 +218,7 @@ func trayMenu() {
 	appendItem(mfString, menuCopyCode, fmt.Sprintf("Mã: %s · Mật khẩu: %s (bấm để sao chép)", code, pass))
 	appendItem(mfSeparator, 0, "")
 	appendItem(mfString, menuInvite, "Tạo link hỗ trợ một lần (sao chép để gửi)")
-	appendItem(mfString, menuOpenWin, "Mở cửa sổ lệnh")
+	appendItem(mfString, menuOpenWin, "Mở cửa sổ Điều Khiển Xa")
 	autoFlags := uintptr(mfString)
 	if enabled, err := autostartEnabled(); err == nil && enabled {
 		autoFlags |= mfChecked
@@ -249,7 +249,7 @@ func trayMenu() {
 			trayBalloon("Điều Khiển Xa", "Đang tạo link hỗ trợ một lần...")
 		}
 	case menuOpenWin:
-		showConsoleWindow()
+		showGuiWindow()
 	case menuAutostart:
 		enabled, err := toggleAutostart()
 		if err != nil {
@@ -278,7 +278,7 @@ func trayWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		case wmRButtonUp, wmContextMenu:
 			trayMenu()
 		case wmLButtonDbl:
-			showConsoleWindow()
+			showGuiWindow()
 		}
 		return 0
 	case wmDestroy:
