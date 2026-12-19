@@ -14,11 +14,9 @@ import (
 )
 
 var (
-	gdi32             = syscall.NewLazyDLL("gdi32.dll")
 	procCreateFontW   = gdi32.NewProc("CreateFontW")
 	procCreateSolidBr = gdi32.NewProc("CreateSolidBrush")
 	procSetWindowText = user32.NewProc("SetWindowTextW")
-	procSendMessageW  = user32.NewProc("SendMessageW")
 	procSetTimer      = user32.NewProc("SetTimer")
 	procInvalidate    = user32.NewProc("InvalidateRect")
 	procUpdateWindow  = user32.NewProc("UpdateWindow")
