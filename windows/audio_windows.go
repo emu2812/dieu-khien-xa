@@ -141,6 +141,7 @@ type audioEngine struct {
 	blockAlign int
 	kind       sampleKind
 	started    bool
+	monoBuf    []float32
 }
 
 // initAudioEngine dựng toàn bộ chuỗi WASAPI loopback.
@@ -289,7 +290,13 @@ func (e *audioEngine) readPacket() (mono []float32, hadPacket bool, err error) {
 	if hrFailed(hr) {
 		return nil, false, hrErr("GetBuffer", hr)
 	}
-	mono = make([]float32, framesRead)
+	if cap(e.monoBuf) < int(framesRead) {
+		e.monoBuf = make([]float32, framesRead)
+	}
+	mono = e.monoBuf[:framesRead]
+	for i := range mono {
+		mono[i] = 0
+	}
 	if flags&audclntBufferSilent == 0 && dataPtr != 0 {
 		bytesPerSample := e.blockAlign / e.channels
 		for i := 0; i < int(framesRead); i++ {

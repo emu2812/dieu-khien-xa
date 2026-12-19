@@ -225,7 +225,9 @@ public class ControlAccessibilityService extends AccessibilityService {
         p.moveTo(lastX, lastY);
         p.lineTo(x, y);
         lastX = x; lastY = y;
-        currentStroke = currentStroke.continueStroke(p, 0, 50, willContinue);
+        // 16ms thay 50ms: mỗi đoạn vuốt 50ms là trần 20 điểm/giây,
+        // kéo thấy rõ độ trễ và giật bậc thang.
+        currentStroke = currentStroke.continueStroke(p, 0, 16, willContinue);
         strokeBusy = true;
         final boolean last = !willContinue;
         dispatch(new GestureDescription.Builder().addStroke(currentStroke).build(),

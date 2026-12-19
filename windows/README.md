@@ -233,3 +233,9 @@ Phiên bản đang chạy hiện ngay ở đầu cửa sổ chương trình và 
 - Khung hình ô lưới: chỉ gửi ô thay đổi (binary 0x05, lưới 4x4–8x6 tùy kích thước), khung đầy đủ khi người mới vào, đổi màn hình, đổi chất lượng và mỗi ~5 giây; màn hình tĩnh gần như không tốn băng thông. Chất lượng tự động theo mạng giữ nguyên.
 - Hồ sơ quyền host: lệnh `quyen xem|hotro|toanquyen` — Chỉ xem (không điều khiển/file/clipboard/hệ thống), Hỗ trợ (điều khiển + chat), Toàn quyền (mặc định). Lưu trong cấu hình, áp dụng ngay cả phiên đang chạy. Miễn phí, không giới hạn thời gian phiên.
 - Viền xanh quanh màn hình khi đang có người xem/điều khiển, ẩn khi mọi người ngắt; viền loại khỏi hình chụp nếu Windows hỗ trợ.
+
+## Bản 10.1 — rà soát tối ưu như app lớn
+- Sửa lỗi nặng tiềm ẩn: danh sách màn hình trước đây liệt kê lại và tạo callback Go mới mỗi khung hình/mỗi lần di chuột (Go giới hạn tổng số callback, chạy lâu sẽ sập); nay đệm 2 giây, một callback duy nhất. Vùng ảo mọi màn hình cũng đệm.
+- Chụp màn hình tái dùng DC/bitmap/bộ đệm pixel, hoán đổi màu ngay trong bộ đệm, chụp cả cửa sổ layered (menu/tooltip); hình tĩnh bỏ qua bước thu nhỏ; bộ đệm nén JPEG và ô lưới tái dùng, băm viết thẳng không cấp phát.
+- Chuột/phím gộp một lần SendInput, bỏ giấc ngủ 30-40ms chặn luồng nhận lệnh; gõ chữ theo lô; hai vuốt không chồng nhau. Kết nối tắt Nagle (TCP_NODELAY), frame WebSocket một lần ghi duy nhất, kết nối chết lặng 75 giây tự nối lại.
+- Clipboard chỉ đọc khi nội dung thật sự đổi, thử lại khi bị app khác giữ, cắt chữ dài không vỡ ký tự. Nhận file chặn gửi vượt dung lượng tuyên bố; tắt micro không chặn luồng nhận; âm thanh tái dùng bộ đệm mẫu.

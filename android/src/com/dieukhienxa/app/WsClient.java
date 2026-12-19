@@ -2,11 +2,17 @@ package com.dieukhienxa.app;
 
 import android.util.Base64;
 
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.util.Collections;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
@@ -17,6 +23,8 @@ import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
+import javax.net.ssl.SNIHostName;
+import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
 
@@ -39,7 +47,11 @@ public final class WsClient {
     private final Listener listener;
     private final SecureRandom random = new SecureRandom();
     private final AtomicBoolean closed = new AtomicBoolean(false);
-    private final Object sendLock = new Object();
+    private final ReentrantLock sendLock = new ReentrantLock();
+    private final byte[] maskBuf = new byte[4]; // chỉ đụng khi giữ sendLock
+    // Cipher tạo mới mỗi gói rất tốn (gói hình/tiếng/chạm liên tục):
+    // mỗi luồng giữ một Cipher riêng, init lại mỗi lần dùng.
+    private final ThreadLocal<Cipher> cipherLocal = new ThreadLocal<>();
 
     // Mã hóa đầu-cuối AES-256-GCM (v8): khóa SHA-256("dkx1:"+code+":"+pass).
     // Chỉ bật sau bắt tay enc/enc-on; ping/pong với máy chủ giữ nguyên dạng thường.
@@ -78,9 +90,12 @@ public final class WsClient {
     /** Viewer: gửi enc-on dạng thường rồi bật mã hóa cho mọi tin sau đó. */
     public void sendEncOnAndEnable() {
         if (encKey == null) return;
-        synchronized (sendLock) {
+        sendLock.lock();
+        try {
             sendFrameLocked(0x1, "{\"t\":\"enc-on\"}".getBytes(StandardCharsets.UTF_8));
             encActive.set(true);
+        } finally {
+            sendLock.unlock();
         }
     }
 
@@ -101,34 +116,45 @@ public final class WsClient {
         sendFrame(0x1, text.getBytes(StandardCharsets.UTF_8));
     }
 
-    private byte[] encCrypt(int mode, byte[] nonce, byte[] data) throws Exception {
-        Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
-        c.init(mode, encKey, new GCMParameterSpec(128, nonce));
-        return c.doFinal(data);
+    private Cipher cipher() throws Exception {
+        Cipher c = cipherLocal.get();
+        if (c == null) {
+            c = Cipher.getInstance("AES/GCM/NoPadding");
+            cipherLocal.set(c);
+        }
+        return c;
     }
 
-    /** Bọc nonce12+ciphertext; null nếu lỗi (khi đó bỏ tin, không gửi thường). */
-    private byte[] encryptPayload(byte[] plain) {
+    private byte[] encCrypt(int mode, byte[] nonce, byte[] data,
+                            int off, int len) throws Exception {
+        Cipher c = cipher();
+        c.init(mode, encKey, new GCMParameterSpec(128, nonce));
+        return c.doFinal(data, off, len);
+    }
+
+    /** Bọc [prefix]+nonce12+ciphertext; null nếu lỗi (bỏ tin, không gửi thường). */
+    private byte[] encryptPayload(byte[] plain, int prefix) {
         if (encKey == null) return null;
         try {
             byte[] nonce = new byte[12];
             random.nextBytes(nonce);
-            byte[] ct = encCrypt(Cipher.ENCRYPT_MODE, nonce, plain);
-            byte[] out = new byte[12 + ct.length];
-            System.arraycopy(nonce, 0, out, 0, 12);
-            System.arraycopy(ct, 0, out, 12, ct.length);
+            byte[] ct = encCrypt(Cipher.ENCRYPT_MODE, nonce, plain, 0, plain.length);
+            byte[] out = new byte[prefix + 12 + ct.length];
+            System.arraycopy(nonce, 0, out, prefix, 12);
+            System.arraycopy(ct, 0, out, prefix + 12, ct.length);
             return out;
         } catch (Exception e) {
             return null;
         }
     }
 
-    private byte[] decryptPayload(byte[] nonceAndCt) {
-        if (encKey == null || nonceAndCt == null || nonceAndCt.length <= 12) return null;
+    /** Giải mã nonce12+ciphertext nằm tại offset off, không copy trung gian. */
+    private byte[] decryptPayload(byte[] data, int off) {
+        if (encKey == null || data == null || data.length - off <= 12) return null;
         try {
-            byte[] nonce = Arrays.copyOfRange(nonceAndCt, 0, 12);
-            byte[] ct = Arrays.copyOfRange(nonceAndCt, 12, nonceAndCt.length);
-            return encCrypt(Cipher.DECRYPT_MODE, nonce, ct);
+            byte[] nonce = Arrays.copyOfRange(data, off, off + 12);
+            return encCrypt(Cipher.DECRYPT_MODE, nonce, data,
+                    off + 12, data.length - off - 12);
         } catch (Exception e) {
             return null;
         }
@@ -136,13 +162,30 @@ public final class WsClient {
 
     /** Blocking connect + handshake; call from a background thread. */
     public void connect() throws IOException {
+        if (closed.get()) throw new IOException("Đã đóng trước khi kết nối");
         SSLSocketFactory factory = (SSLSocketFactory) SSLSocketFactory.getDefault();
-        SSLSocket ssl = (SSLSocket) factory.createSocket(host, 443);
+        SSLSocket ssl = (SSLSocket) factory.createSocket();
+        // TCP_NODELAY: gói chạm/phím nhỏ không bị Nagle giữ chờ gom gói
+        // (đây là độ trễ chạm cảm nhận được). KeepAlive để NAT không cắt
+        // phiên chờ lâu. Timeout kết nối 10 giây thay vì treo vô hạn.
+        ssl.setTcpNoDelay(true);
+        ssl.setKeepAlive(true);
+        ssl.connect(new InetSocketAddress(host, 443), 10000);
+        // SNI + kiểm chứng tên miền: SSLSocket mặc định không kiểm
+        // hostname, máy chủ giả mạo chứng chỉ hợp lệ của miền khác vẫn qua.
+        SSLParameters params = ssl.getSSLParameters();
+        params.setServerNames(Collections.singletonList(new SNIHostName(host)));
+        params.setEndpointIdentificationAlgorithm("HTTPS");
+        ssl.setSSLParameters(params);
         ssl.setSoTimeout(15000);
-        ssl.startHandshake();
         socket = ssl;
-        in = socket.getInputStream();
-        out = socket.getOutputStream();
+        ssl.startHandshake();
+        if (closed.get()) { // close() gọi giữa lúc bắt tay: không hồi sinh
+            try { ssl.close(); } catch (IOException ignored) { }
+            throw new IOException("Đã đóng khi đang kết nối");
+        }
+        in = new BufferedInputStream(socket.getInputStream(), 65536);
+        out = new BufferedOutputStream(socket.getOutputStream(), 65536);
 
         byte[] keyBytes = new byte[16];
         random.nextBytes(keyBytes);
@@ -163,7 +206,6 @@ public final class WsClient {
                     + headers.split("\r\n")[0]);
         }
         socket.setSoTimeout(0);
-        closed.set(false);
         listener.onOpen();
         startAppPing();
         readLoop();
@@ -205,11 +247,11 @@ public final class WsClient {
     public void sendText(String text) {
         // ping/invite/history là tin cho máy chủ, giữ dạng thường để máy
         // chủ chặn lại xử lý (v9); tin ngang hàng còn lại mã hóa khi đã bật.
-        String t = Json.str(text, "t");
+        String t = Json.type(text);
         if (encActive.get() && sendEncEnabled.get()
                 && !"ping".equals(t) && !"invite".equals(t)
                 && !"history".equals(t)) {
-            byte[] wrapped = encryptPayload(text.getBytes(StandardCharsets.UTF_8));
+            byte[] wrapped = encryptPayload(text.getBytes(StandardCharsets.UTF_8), 0);
             if (wrapped != null) {
                 sendFrame(0x1, ("{\"t\":\"enc\",\"d\":\""
                         + Base64.encodeToString(wrapped, Base64.NO_WRAP) + "\"}")
@@ -224,11 +266,9 @@ public final class WsClient {
         // Đang mã hóa mà phía gửi bị tắt (chỉ-xem): bỏ binary, không gửi thường.
         if (encActive.get() && !sendEncEnabled.get()) return;
         if (encActive.get()) {
-            byte[] wrapped = encryptPayload(data);
-            if (wrapped != null) {
-                byte[] msg = new byte[wrapped.length + 1];
+            byte[] msg = encryptPayload(data, 1);
+            if (msg != null) {
                 msg[0] = (byte) 0xEE;
-                System.arraycopy(wrapped, 0, msg, 1, wrapped.length);
                 sendFrame(0x2, msg);
             }
             return;
@@ -237,39 +277,44 @@ public final class WsClient {
     }
 
     private void sendFrame(int opcode, byte[] payload) {
-        synchronized (sendLock) {
+        sendLock.lock();
+        try {
             sendFrameLocked(opcode, payload);
+        } finally {
+            sendLock.unlock();
         }
     }
 
+    /** Dựng khung vào đúng một mảng rồi ghi một lần (không ByteArrayOutputStream,
+     *  không ghi từng byte, không copy thêm). Chỉ gọi khi giữ sendLock. */
     private void sendFrameLocked(int opcode, byte[] payload) {
         if (closed.get() || out == null) return;
-        {
-            try {
-                ByteArrayOutputStream frame = new ByteArrayOutputStream(payload.length + 14);
-                frame.write(0x80 | opcode);
-                long len = payload.length;
-                if (len < 126) {
-                    frame.write(0x80 | (int) len);
-                } else if (len <= 0xFFFF) {
-                    frame.write(0x80 | 126);
-                    frame.write((int) (len >> 8) & 0xFF);
-                    frame.write((int) len & 0xFF);
-                } else {
-                    frame.write(0x80 | 127);
-                    for (int i = 7; i >= 0; i--) frame.write((int) (len >> (8 * i)) & 0xFF);
-                }
-                byte[] mask = new byte[4];
-                random.nextBytes(mask);
-                frame.write(mask);
-                for (int i = 0; i < payload.length; i++) {
-                    frame.write(payload[i] ^ mask[i % 4]);
-                }
-                out.write(frame.toByteArray());
-                out.flush();
-            } catch (IOException e) {
-                closeInternal("Gửi lỗi: " + e.getMessage());
+        try {
+            int len = payload.length;
+            int headerLen = len < 126 ? 6 : len <= 0xFFFF ? 8 : 14;
+            byte[] frame = new byte[headerLen + len];
+            frame[0] = (byte) (0x80 | opcode);
+            int i = 1;
+            if (len < 126) {
+                frame[i++] = (byte) (0x80 | len);
+            } else if (len <= 0xFFFF) {
+                frame[i++] = (byte) (0x80 | 126);
+                frame[i++] = (byte) (len >> 8);
+                frame[i++] = (byte) len;
+            } else {
+                frame[i++] = (byte) (0x80 | 127);
+                for (int k = 7; k >= 0; k--) frame[i++] = (byte) (len >>> (8 * k));
             }
+            random.nextBytes(maskBuf);
+            System.arraycopy(maskBuf, 0, frame, i, 4);
+            i += 4;
+            for (int j = 0; j < len; j++) {
+                frame[i + j] = (byte) (payload[j] ^ maskBuf[j & 3]);
+            }
+            out.write(frame);
+            out.flush();
+        } catch (IOException e) {
+            closeInternal("Gửi lỗi: " + e.getMessage());
         }
     }
 
@@ -343,13 +388,13 @@ public final class WsClient {
     private void deliver(int opcode, byte[] payload) {
         if (opcode == 0x1) {
             String text = new String(payload, StandardCharsets.UTF_8);
-            String t = Json.str(text, "t");
+            String t = Json.type(text);
             if ("enc".equals(t)) {
                 String d = Json.str(text, "d");
                 if (d == null) return;
                 byte[] plain;
                 try {
-                    plain = decryptPayload(Base64.decode(d, Base64.DEFAULT));
+                    plain = decryptPayload(Base64.decode(d, Base64.DEFAULT), 0);
                 } catch (Exception e) {
                     return;
                 }
@@ -373,8 +418,7 @@ public final class WsClient {
             listener.onText(text);
         } else if (opcode == 0x2) {
             if (payload.length > 0 && payload[0] == (byte) 0xEE) {
-                byte[] plain = decryptPayload(
-                        Arrays.copyOfRange(payload, 1, payload.length));
+                byte[] plain = decryptPayload(payload, 1);
                 if (plain == null) return;
                 listener.onBinary(plain);
                 return;
@@ -402,7 +446,17 @@ public final class WsClient {
 
     public void close() {
         if (!closed.get()) {
-            try { sendFrame(0x8, new byte[0]); } catch (Exception ignored) { }
+            // Gửi khung close chỉ khi lấy được khóa ngay: close() hay gọi
+            // từ luồng giao diện (onDestroy), chờ khóa đang ghi file lớn
+            // sẽ treo giao diện/ANR. Không lấy được thì đóng socket thẳng.
+            boolean locked = false;
+            try { locked = sendLock.tryLock(100, TimeUnit.MILLISECONDS); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            if (locked) {
+                try { sendFrameLocked(0x8, new byte[0]); }
+                catch (Exception ignored) { }
+                finally { sendLock.unlock(); }
+            }
         }
         closeInternal("Đã đóng");
     }

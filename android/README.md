@@ -206,3 +206,25 @@ thì ký bằng khóa cố định để cài đè bản cũ; không có secret 
   nút chính nổi bật: trợ năng đã bật thì ẩn nút, Bắt đầu/Dừng chỉ
   hiện một nút theo trạng thái, trạng thái chỉ hiện khi đang chia
   sẻ, chat phía host thu vào Thêm, xóa chữ giải thích thừa.
+
+## Tối ưu như app lớn (10.2, versionCode 15)
+- Mạng: bật TCP_NODELAY (gói chạm/phím không bị Nagle giữ), keep-alive,
+  timeout kết nối 10 giây, SNI + kiểm chứng tên miền TLS, đệm đọc/ghi
+  64KB, khung WebSocket dựng một mảng ghi một lần, Cipher mã hóa tái
+  dùng theo luồng và giải mã không copy trung gian, đóng kết nối không
+  chặn luồng giao diện.
+- Host hình: băm màn hình tĩnh thẳng từ bộ đệm ảnh trước khi tạo
+  bitmap; bitmap chụp/thu nhỏ/ô lưới và buffer JPEG tái dùng; băm ô từ
+  mảng pixel lấy hàng loạt; khung đầy đủ định kỳ 10 giây; hồ sơ quyền
+  đọc từ cache; wakelock có hạn và gia hạn; backoff nối lại chỉ reset
+  khi phiên sống trên 30 giây.
+- Viewer: hộp thư khung hình trên luồng giải mã riêng, chậm thì bỏ
+  khung/ô cũ và xin khung đầy đủ thay vì để hình trễ dần; bitmap giải
+  mã tái dùng (inBitmap); vuốt gộp tối đa ~60 gói/giây giữ điểm mới
+  nhất; trạng thái/thông báo chỉ vẽ lại khi đổi; wakelock gia hạn
+  định kỳ.
+- File/tiếng: chunk gửi đọc thẳng vào mảng tin tái dùng, nhận ghi đệm
+  256KB và chỉ báo tiến độ khi phần trăm đổi, trần dung lượng 4GB và
+  chặn dữ liệu vượt khai báo, zip nén mức nhanh, PCM không copy thừa,
+  dừng hẳn luồng file khi đóng để khỏi rò thread.
+- Cử chỉ kéo: mỗi đoạn 16ms thay 50ms (trần 20 điểm/giây) cho kéo mượt.

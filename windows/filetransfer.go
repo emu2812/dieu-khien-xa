@@ -28,9 +28,10 @@ type incomingFile struct {
 	name      string
 	size      int64
 	received  int64
-	path      string // file tạm .dangnhan trong lúc nhận; xong đổi tên thành file thật
+	path      string
 	f         *os.File
 	lastPrint int64
+	bad       bool // nhận vượt dung lượng tuyên bố hoặc lỗi ghi
 }
 
 // partialPath: file nhận dở giữ lại để nối tiếp (v7). Tên gồm cả dung lượng
@@ -50,7 +51,22 @@ func newFileReceiver() *fileReceiver {
 
 // downloadDir chọn thư mục lưu file nhận: Downloads của người dùng,
 // không ghi được thì thư mục con DieuKhienXa cạnh file exe.
+var (
+	dlMu    sync.Mutex
+	dlCache string
+)
+
 func downloadDir() string {
+	dlMu.Lock()
+	defer dlMu.Unlock()
+	if dlCache != "" {
+		return dlCache
+	}
+	dlCache = downloadDirNow()
+	return dlCache
+}
+
+func downloadDirNow() string {
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		d := filepath.Join(home, "Downloads")
 		if err := os.MkdirAll(d, 0o755); err == nil {
@@ -101,6 +117,10 @@ func uniquePath(dir, name string) string {
 // và trả số byte đã có (have) để phía gọi báo file-have cho phía gửi.
 // offset là vị trí phía gửi tuyên bố sẽ gửi tiếp (0 nếu gửi từ đầu).
 func (r *fileReceiver) begin(id, name string, size, offset int64) int64 {
+	if size < 0 || size > 16<<30 {
+		fmt.Printf("Từ chối nhận file %s: dung lượng tuyên bố không hợp lệ (%d byte).\n", name, size)
+		return 0
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if old, ok := r.files[id]; ok { // id trùng trong cùng phiên: đóng, giữ file dở
@@ -153,9 +173,20 @@ func (r *fileReceiver) chunk(payload []byte) {
 	if !ok {
 		return
 	}
+	if in.size > 0 && in.received+int64(len(data)) > in.size {
+		// Gửi vượt dung lượng đã tuyên bố: cắt đúng phần thừa, đánh
+		// dấu hỏng để file-done báo không trọn vẹn, không phình đĩa.
+		keep := in.size - in.received
+		if keep < 0 {
+			keep = 0
+		}
+		data = data[:keep]
+		in.bad = true
+	}
 	n, err := in.f.Write(data)
 	in.received += int64(n)
 	if err != nil {
+		in.bad = true
 		fmt.Printf("Lỗi ghi file %s: %v\n", in.name, err)
 	}
 	if in.received-in.lastPrint >= 1024*1024 || (in.size > 0 && in.received >= in.size) {
@@ -181,7 +212,7 @@ func (r *fileReceiver) end(id string) (string, bool) {
 	}
 	delete(r.files, id)
 	err := in.f.Close()
-	good := err == nil && (in.size <= 0 || in.received == in.size)
+	good := err == nil && !in.bad && (in.size <= 0 || in.received == in.size)
 	if !good {
 		fmt.Printf("Nhận file %s chưa trọn vẹn: nhận %s/%s, lỗi đóng file: %v. Giữ phần đã nhận để nối tiếp lần sau.\n",
 			in.name, humanSize(in.received), humanSize(in.size), err)
@@ -277,7 +308,7 @@ func zipDirectory(dir string) (string, error) {
 			fmt.Printf("  Bỏ qua file không mở được %s: %v\n", p, ferr)
 			return nil
 		}
-		_, cerr := io.Copy(w, f)
+		_, cerr := io.CopyBuffer(w, f, make([]byte, 256*1024))
 		f.Close()
 		if cerr != nil {
 			fmt.Printf("  Lỗi nén %s: %v\n", p, cerr)

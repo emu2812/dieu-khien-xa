@@ -27,6 +27,8 @@ var (
 	procGlobalLock       = kernel32.NewProc("GlobalLock")
 	procGlobalUnlock     = kernel32.NewProc("GlobalUnlock")
 	procGlobalFree       = kernel32.NewProc("GlobalFree")
+	procGlobalSize       = kernel32.NewProc("GlobalSize")
+	procClipSeqNum       = user32.NewProc("GetClipboardSequenceNumber")
 	procBlockInput       = user32.NewProc("BlockInput")
 	procLockWorkStation  = user32.NewProc("LockWorkStation")
 	procSendMessageW     = user32.NewProc("SendMessageW")
@@ -56,6 +58,7 @@ var (
 func setQuality(q string) {
 	qualityMu.Lock()
 	defer qualityMu.Unlock()
+	oldMax, oldJPG := qualityMax, qualityJPG
 	switch q {
 	case "smooth":
 		qualityMax, qualityJPG, qualityGap = 960, 45, 67*time.Millisecond
@@ -64,7 +67,9 @@ func setQuality(q string) {
 	default: // auto
 		qualityMax, qualityJPG, qualityGap = maxWidth, jpegQuality, frameGap
 	}
-	fmt.Printf("Chất lượng hình: %s (bề ngang tối đa %d, JPEG %d).\n", q, qualityMax, qualityJPG)
+	if qualityMax != oldMax || qualityJPG != oldJPG {
+		fmt.Printf("Chất lượng hình: %s (bề ngang tối đa %d, JPEG %d).\n", q, qualityMax, qualityJPG)
+	}
 }
 
 func qualityParams() (int, int, time.Duration) {
@@ -159,9 +164,20 @@ func logSession(format string, args ...any) {
 }
 
 // ---------- clipboard ----------
+// openClipboardRetry: clipboard hay bị app khác giữ trong chốc lát,
+// thử lại vài lần thay vì bỏ cuộc ngay.
+func openClipboardRetry() bool {
+	for i := 0; i < 5; i++ {
+		if r, _, _ := procOpenClipboard.Call(0); r != 0 {
+			return true
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	return false
+}
+
 func getClipboardText() (string, bool) {
-	r, _, _ := procOpenClipboard.Call(0)
-	if r == 0 {
+	if !openClipboardRetry() {
 		return "", false
 	}
 	defer procCloseClipboard.Call()
@@ -174,7 +190,12 @@ func getClipboardText() (string, bool) {
 		return "", false
 	}
 	defer procGlobalUnlock.Call(h)
-	var u []uint16
+	sz, _, _ := procGlobalSize.Call(h)
+	capU := int(sz) / 2
+	if capU > 200*1024 {
+		capU = 200 * 1024
+	}
+	u := make([]uint16, 0, capU)
 	for i := 0; ; i++ {
 		c := *(*uint16)(unsafe.Pointer(p + uintptr(i*2)))
 		if c == 0 {
@@ -190,12 +211,15 @@ func getClipboardText() (string, bool) {
 
 func setClipboardText(s string) bool {
 	if len(s) > 100*1024 {
-		s = s[:100*1024]
+		r := []rune(s)
+		if len(r) > 100*1024 {
+			r = r[:100*1024]
+		}
+		s = string(r)
 	}
 	u := utf16.Encode([]rune(s))
 	size := uintptr((len(u) + 1) * 2)
-	r, _, _ := procOpenClipboard.Call(0)
-	if r == 0 {
+	if !openClipboardRetry() {
 		return false
 	}
 	defer procCloseClipboard.Call()
@@ -228,6 +252,7 @@ func setClipboardText(s string) bool {
 
 // watchClipboard: trong lúc có viewer, clipboard máy này đổi thì gửi sang.
 func watchClipboard(ws *wsConn, peerOn *atomic.Bool, sessDone <-chan struct{}) {
+	var lastSeq uintptr
 	t := time.NewTicker(700 * time.Millisecond)
 	defer t.Stop()
 	for {
@@ -236,7 +261,13 @@ func watchClipboard(ws *wsConn, peerOn *atomic.Bool, sessDone <-chan struct{}) {
 			return
 		case <-t.C:
 			if !peerOn.Load() || !canFileClipSys() {
-				continue // hồ sơ Chỉ xem/Hỗ trợ: không gửi clipboard
+				continue
+			}
+			// Số thứ tự clipboard không đổi thì khỏi mở đọc gì cả.
+			if seq, _, _ := procClipSeqNum.Call(); seq == lastSeq && seq != 0 {
+				continue
+			} else {
+				lastSeq = seq
 			}
 			s, ok := getClipboardText()
 			if !ok || s == "" || len(s) > 100*1024 {

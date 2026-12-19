@@ -14,6 +14,7 @@ import android.webkit.MimeTypeMap;
 
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.BufferedOutputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -59,7 +60,8 @@ final class FileTransfer {
         long size;
         long got;
         File tmp;
-        FileOutputStream out;
+        OutputStream out;
+        int lastPct = -1;
         boolean expectingResume; // đã báo file-have, chờ file-begin offset/chunk
     }
 
@@ -112,7 +114,11 @@ final class FileTransfer {
                         sanitize(rootName) + "-" + System.currentTimeMillis() + ".zip");
                 status("Đang nén thư mục " + rootName + "…");
                 int[] count = {0};
-                try (ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(zip))) {
+                try (ZipOutputStream zos = new ZipOutputStream(
+                        new BufferedOutputStream(new FileOutputStream(zip), CHUNK))) {
+                    // Nén mức nhanh nhất: thư mục hay chứa ảnh/video vốn
+                    // đã nén, nén kỹ chỉ tốn CPU/pin mà không nhỏ hơn bao nhiêu.
+                    zos.setLevel(java.util.zip.Deflater.BEST_SPEED);
                     String rootDoc = DocumentsContract.getTreeDocumentId(treeUri);
                     zipTree(treeUri, rootDoc, rootName, zos, count);
                 }
@@ -248,14 +254,17 @@ final class FileTransfer {
         int lastPct = -1;
         try (InputStream in = opener.open()) {
             skipFully(in, offset);
-            byte[] buf = new byte[CHUNK];
+            // Đọc thẳng vào mảng tin và tái dùng: sendBinary đồng bộ
+            // (mã hóa/copy vào khung WebSocket) nên an toàn, khỏi cấp
+            // phát + copy 256KB cho mỗi chunk file lớn.
+            byte[] msg = new byte[1 + 8 + CHUNK];
+            msg[0] = 0x02;
+            System.arraycopy(id.getBytes(StandardCharsets.US_ASCII), 0, msg, 1, 8);
             int n;
-            while ((n = readFully(in, buf)) > 0) {
-                byte[] msg = new byte[1 + 8 + n];
-                msg[0] = 0x02;
-                System.arraycopy(id.getBytes(StandardCharsets.US_ASCII), 0, msg, 1, 8);
-                System.arraycopy(buf, 0, msg, 9, n);
-                if (!sender.sendBinary(msg)) throw new IllegalStateException("mất kết nối");
+            while ((n = readFullyAt(in, msg, 9, CHUNK)) > 0) {
+                byte[] outMsg = n == CHUNK ? msg
+                        : java.util.Arrays.copyOf(msg, 9 + n);
+                if (!sender.sendBinary(outMsg)) throw new IllegalStateException("mất kết nối");
                 sent += n;
                 if (size > 0) {
                     int pct = (int) (sent * 100 / size);
@@ -276,10 +285,11 @@ final class FileTransfer {
         }
     }
 
-    private static int readFully(InputStream in, byte[] buf) throws Exception {
+    private static int readFullyAt(InputStream in, byte[] buf,
+                                   int start, int len) throws Exception {
         int off = 0;
-        while (off < buf.length) {
-            int n = in.read(buf, off, buf.length - off);
+        while (off < len) {
+            int n = in.read(buf, start + off, len - off);
             if (n < 0) break;
             off += n;
         }
@@ -310,7 +320,7 @@ final class FileTransfer {
 
     /** Returns true if the text message belonged to file transfer. */
     boolean handleText(String json) {
-        String t = Json.str(json, "t");
+        String t = Json.type(json);
         if (t == null) return false;
         switch (t) {
             case "file-begin": {
@@ -318,6 +328,11 @@ final class FileTransfer {
                 if (id == null) return true;
                 String name = sanitize(Json.str(json, "name"));
                 long size = (long) Json.num(json, "size", 0);
+                if (size < 0 || size > 4L * 1024 * 1024 * 1024) {
+                    sender.sendText(doneJson(id, false));
+                    status("Từ chối nhận " + name + ": dung lượng khai báo bất thường");
+                    return true;
+                }
                 long offset = (long) Json.num(json, "offset", 0);
                 Receiving existing = receiving.get(id);
                 if (existing != null && offset > 0) {
@@ -336,7 +351,7 @@ final class FileTransfer {
                     if (have > 0 && size > 0 && have < size && offset == 0) {
                         // Đã nhận dở lần trước: báo file-have, chờ gửi tiếp.
                         r.got = have;
-                        r.out = new FileOutputStream(r.tmp, true);
+                        r.out = new BufferedOutputStream(new FileOutputStream(r.tmp, true), CHUNK);
                         r.expectingResume = true;
                         receiving.put(id, r);
                         sender.sendText("{\"t\":\"file-have\",\"id\":\"" + id
@@ -350,7 +365,7 @@ final class FileTransfer {
                             r.tmp.delete();
                         }
                         r.got = 0;
-                        r.out = new FileOutputStream(r.tmp, false);
+                        r.out = new BufferedOutputStream(new FileOutputStream(r.tmp, false), CHUNK);
                         receiving.put(id, r);
                         status("Đang nhận " + r.name + " (" + human(r.size) + ")…");
                     }
@@ -433,13 +448,20 @@ final class FileTransfer {
                 // Máy gửi cũ không nối tiếp, gửi lại từ đầu: xóa phần dở.
                 r.expectingResume = false;
                 r.out.close();
-                r.out = new FileOutputStream(r.tmp, false);
+                r.out = new BufferedOutputStream(new FileOutputStream(r.tmp, false), CHUNK);
                 r.got = 0;
+            }
+            if (r.size > 0 && r.got + (data.length - 9) > r.size) {
+                throw new IllegalStateException("dữ liệu vượt dung lượng khai báo");
             }
             r.out.write(data, 9, data.length - 9);
             r.got += data.length - 9;
             if (r.size > 0) {
-                status("Đang nhận " + r.name + "… " + (r.got * 100 / r.size) + "%");
+                int pct = (int) (r.got * 100 / r.size);
+                if (pct != r.lastPct) { // khỏi cập nhật giao diện mỗi chunk
+                    r.lastPct = pct;
+                    status("Đang nhận " + r.name + "… " + pct + "%");
+                }
             }
         } catch (Exception e) {
             receiving.remove(id);
@@ -447,6 +469,14 @@ final class FileTransfer {
             sender.sendText(doneJson(id, false));
             status("Nhận file " + r.name + " thất bại: " + e.getMessage());
         }
+    }
+
+    /** Hủy hẳn (service/activity đóng): dừng cả luồng gửi, khỏi rò thread. */
+    void shutdown() {
+        cancelAll();
+        sendExec.shutdownNow();
+        haveLatch.clear();
+        haveById.clear();
     }
 
     /** Peer left / disconnect: đóng luồng, GIỮ file nhận dở để nối tiếp. */
@@ -501,7 +531,7 @@ final class FileTransfer {
     }
 
     private static void copy(InputStream in, OutputStream out) throws Exception {
-        byte[] buf = new byte[64 * 1024];
+        byte[] buf = new byte[256 * 1024];
         int n;
         while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
     }

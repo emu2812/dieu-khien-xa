@@ -4,6 +4,7 @@ package main
 
 import (
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf16"
 	"unsafe"
@@ -70,6 +71,38 @@ func sendKey(vk, scan uint16, flags uint32) {
 	procSendInput.Call(1, uintptr(unsafe.Pointer(&ev)), unsafe.Sizeof(ev))
 }
 
+// inputEvent là một INPUT 40 byte dùng chung cho chuột và phím để gộp
+// nhiều sự kiện vào một lần SendInput duy nhất: không ngủ giữa chừng
+// (trước đây mỗi lần bấm/phím ngủ 30-40ms ngay trên luồng nhận lệnh,
+// làm mọi lệnh sau xếp hàng trễ dần).
+type inputEvent struct {
+	typ   uint32
+	_     uint32
+	dx    int32 // chuột: dx; phím: vk (2 byte thấp) + scan (2 byte cao)
+	dy    int32 // chuột: dy; phím: flags
+	data  uint32
+	flags uint32
+	time  uint32
+	extra uintptr
+}
+
+func mouseEv(dx, dy int32, data, flags uint32) inputEvent {
+	return inputEvent{typ: inputMouse, dx: dx, dy: dy, data: data, flags: flags}
+}
+
+func keyEv(vk, scan uint16, flags uint32) inputEvent {
+	return inputEvent{typ: inputKeyboard,
+		dx: int32(uint32(vk) | uint32(scan)<<16), dy: int32(flags)}
+}
+
+func sendBatch(evs []inputEvent) {
+	if len(evs) == 0 {
+		return
+	}
+	procSendInput.Call(uintptr(len(evs)), uintptr(unsafe.Pointer(&evs[0])),
+		unsafe.Sizeof(evs[0]))
+}
+
 // absXY đổi tọa độ chuẩn hóa 0..1 trên màn hình đang chọn sang tọa độ
 // tuyệt đối 0..65535 của SendInput trên vùng ảo mọi màn hình (v7):
 // pixel = gốc màn hình chọn + tỉ lệ * kích thước màn hình chọn, rồi
@@ -105,10 +138,12 @@ func mouseMoveTo(x, y float64) {
 }
 
 func doTap(x, y float64) {
-	mouseMoveTo(x, y)
-	sendMouse(0, 0, 0, mouseLeftDown)
-	time.Sleep(40 * time.Millisecond)
-	sendMouse(0, 0, 0, mouseLeftUp)
+	dx, dy := absXY(x, y)
+	sendBatch([]inputEvent{
+		mouseEv(dx, dy, 0, mouseMove|mouseAbsolute|mouseVirtualDesk),
+		mouseEv(0, 0, 0, mouseLeftDown),
+		mouseEv(0, 0, 0, mouseLeftUp),
+	})
 }
 
 func doDown(x, y float64) {
@@ -150,13 +185,9 @@ func doSwipe(x1, y1, x2, y2 float64, ms int) {
 func doButton(b string) {
 	switch b {
 	case "right":
-		sendMouse(0, 0, 0, mouseRightDown)
-		time.Sleep(40 * time.Millisecond)
-		sendMouse(0, 0, 0, mouseRightUp)
+		sendBatch([]inputEvent{mouseEv(0, 0, 0, mouseRightDown), mouseEv(0, 0, 0, mouseRightUp)})
 	case "middle":
-		sendMouse(0, 0, 0, mouseMiddleDown)
-		time.Sleep(40 * time.Millisecond)
-		sendMouse(0, 0, 0, mouseMiddleUp)
+		sendBatch([]inputEvent{mouseEv(0, 0, 0, mouseMiddleDown), mouseEv(0, 0, 0, mouseMiddleUp)})
 	case "scrollup":
 		sendMouse(0, 0, wheelDelta, mouseWheel)
 	case "scrolldown":
@@ -195,18 +226,18 @@ func pressVK(vk uint16) {
 	if extendedVK[vk] {
 		ext = keyExtended
 	}
-	sendKey(vk, 0, ext)
-	time.Sleep(30 * time.Millisecond)
-	sendKey(vk, 0, ext|keyUpFlag)
+	sendBatch([]inputEvent{keyEv(vk, 0, ext), keyEv(vk, 0, ext|keyUpFlag)})
 }
 
 func comboVK(mod, vk uint16) {
-	sendKey(mod, 0, 0)
-	time.Sleep(30 * time.Millisecond)
-	sendKey(vk, 0, 0)
-	time.Sleep(30 * time.Millisecond)
-	sendKey(vk, 0, keyUpFlag)
-	sendKey(mod, 0, keyUpFlag)
+	var ext uint32
+	if extendedVK[mod] {
+		ext = keyExtended
+	}
+	sendBatch([]inputEvent{
+		keyEv(mod, 0, ext), keyEv(vk, 0, 0),
+		keyEv(vk, 0, keyUpFlag), keyEv(mod, 0, ext|keyUpFlag),
+	})
 }
 
 func doKey(k string) {
@@ -247,25 +278,44 @@ func doKey(k string) {
 	}
 }
 
-// doText gõ từng ký tự Unicode (gõ được tiếng Việt có dấu).
+// doText gõ văn bản Unicode (tiếng Việt có dấu) theo lô SendInput,
+// không ngủ từng ký tự; đoạn dài chia lô 256 sự kiện.
 func doText(s string) {
-	for _, r := range s {
-		if r == '\n' {
-			pressVK(0x0D)
-			continue
-		}
-		if r == '\r' {
-			continue
-		}
-		if r == '\t' {
-			pressVK(0x09)
-			continue
-		}
-		// Ký tự ngoài BMP: gửi cặp surrogate UTF-16.
-		for _, u := range utf16.Encode([]rune{r}) {
-			sendKey(0, u, keyUnicode)
-			sendKey(0, u, keyUnicode|keyUpFlag)
-		}
-		time.Sleep(5 * time.Millisecond)
+	if len(s) > 100*1024 {
+		s = s[:100*1024]
 	}
+	evs := make([]inputEvent, 0, 256)
+	flush := func() {
+		sendBatch(evs)
+		evs = evs[:0]
+	}
+	for _, r := range s {
+		switch r {
+		case '\r':
+			continue
+		case '\n':
+			evs = append(evs, keyEv(0x0D, 0, 0), keyEv(0x0D, 0, keyUpFlag))
+		case '\t':
+			evs = append(evs, keyEv(0x09, 0, 0), keyEv(0x09, 0, keyUpFlag))
+		default:
+			for _, u := range utf16.Encode([]rune{r}) {
+				evs = append(evs, keyEv(0, u, keyUnicode), keyEv(0, u, keyUnicode|keyUpFlag))
+			}
+		}
+		if len(evs) >= 256 {
+			flush()
+		}
+	}
+	flush()
+}
+
+// swipeRunning chống hai vuốt chồng nhau làm chuột nhảy loạn.
+var swipeRunning atomic.Bool
+
+func doSwipeGuarded(x1, y1, x2, y2 float64, ms int) {
+	if !swipeRunning.CompareAndSwap(false, true) {
+		return
+	}
+	defer swipeRunning.Store(false)
+	doSwipe(x1, y1, x2, y2, ms)
 }

@@ -9,7 +9,6 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
-	"hash/fnv"
 	"image/jpeg"
 	"math/big"
 	"os"
@@ -534,9 +533,8 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 						_ = ws.writeText(`{"t":"wait-accept"}`)
 						fmt.Printf("Có máy muốn điều khiển máy này (%s). Gõ dongy để cho phép, tuchoi để từ chối.\n", viaText(cm.Via))
 						trayBalloon("Điều Khiển Xa", fmt.Sprintf("Có máy muốn điều khiển máy này (%s). Mở cửa sổ lệnh gõ dongy để cho phép.", viaText(cm.Via)))
-						cancel := make(chan struct{})
 						go func() {
-							if waitAccept(cancel) {
+							if waitAccept(sessDone) {
 								_ = ws.writeText(`{"t":"accepted"}`)
 								logSession("Đã đồng ý cho máy điều khiển vào")
 								acceptPeer()
@@ -714,7 +712,7 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 				}
 			case "swipe":
 				if peerOn.Load() && !viewOnly.Load() && canControl() {
-					go doSwipe(cm.X1, cm.Y1, cm.X2, cm.Y2, cm.Ms)
+					go doSwipeGuarded(cm.X1, cm.Y1, cm.X2, cm.Y2, cm.Ms)
 				}
 			case "btn":
 				if peerOn.Load() && !viewOnly.Load() && canControl() {
@@ -785,9 +783,14 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 	go func() {
 		t := time.NewTicker(20 * time.Second)
 		defer t.Stop()
-		for range t.C {
-			if err := ws.writeText(`{"t":"ping"}`); err != nil {
+		for {
+			select {
+			case <-sessDone:
 				return
+			case <-t.C:
+				if err := ws.writeText(`{"t":"ping"}`); err != nil {
+					return
+				}
 			}
 		}
 	}()
@@ -804,6 +807,7 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 	wasPeer := false
 	lastForce := forceFrame.Load()
 	staticStreak := 0
+	var jpegBuf bytes.Buffer
 	adaptReset()
 	for {
 		_, _, gap := effectiveQuality()
@@ -832,9 +836,17 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 			forced := forceFrame.Load() != lastForce
 			lastForce = forceFrame.Load()
 			qMax, qJPG, _ := effectiveQuality()
-			small := scaleDown(img, qMax)
-			fw, fh := small.Bounds().Dx(), small.Bounds().Dy()
-			cols, rows := tileGrid(fw, fh)
+			// Kích thước khung gửi tính trước không cần thu nhỏ thật:
+			// hình tĩnh thì bỏ qua luôn bước thu nhỏ tốn CPU nhất.
+			iw, ih := img.Bounds().Dx(), img.Bounds().Dy()
+			fw, fh := iw, ih
+			if iw > qMax {
+				fw = qMax
+				fh = ih * qMax / iw
+				if fh < 1 {
+					fh = 1
+				}
+			}
 			needFull := forced || !wasPeer || prevTiles == nil ||
 				fw != prevFrameW || fh != prevFrameH ||
 				qMax != prevQMax || qJPG != prevQJPG ||
@@ -845,12 +857,15 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 				continue // hình tĩnh: chờ khung đầy đủ nhịp sống 5 giây
 			}
 			staticStreak = 0
+			small := scaleDown(img, qMax)
+			cols, rows := tileGrid(fw, fh)
 			tiles := tileHashes(small, cols, rows)
 			sendStart := time.Now()
 			sentBytes := 0
 			if needFull {
-				var buf bytes.Buffer
-				if err := jpeg.Encode(&buf, small, &jpeg.Options{Quality: qJPG}); err != nil {
+				buf := &jpegBuf
+				buf.Reset()
+				if err := jpeg.Encode(buf, small, &jpeg.Options{Quality: qJPG}); err != nil {
 					continue
 				}
 				payload := make([]byte, 1+buf.Len())
@@ -911,21 +926,20 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 	}
 }
 
-// frameHash lấy mẫu điểm ảnh rải khắp khung để phát hiện thay đổi nhanh, rẻ.
+// frameHash lấy mẫu điểm ảnh rải khắp khung (FNV-1a viết thẳng, không
+// cấp phát đối tượng băm mỗi khung).
 func frameHash(pix []byte) uint64 {
-	h := fnv.New64a()
+	h := uint64(14695981039346656037)
 	step := len(pix) / 4096
 	if step < 4 {
 		step = 4
 	}
-	// Làm tròn step về bội số của 4 để luôn lấy đúng đầu một điểm ảnh.
 	step = (step / 4) * 4
-	var sample [4]byte
 	for i := 0; i+3 < len(pix); i += step {
-		copy(sample[:], pix[i:i+4])
-		h.Write(sample[:])
+		h ^= uint64(pix[i]) | uint64(pix[i+1])<<8 | uint64(pix[i+2])<<16
+		h *= 1099511628211
 	}
-	return h.Sum64()
+	return h
 }
 
 // printHelp liệt kê mọi lệnh console.

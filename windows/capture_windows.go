@@ -1,17 +1,21 @@
 package main
 
 // Chụp màn hình chính bằng GDI qua syscall (không thư viện ngoài).
+// DC bộ nhớ, bitmap và bộ đệm pixel được tái dùng giữa các khung (chỉ
+// tạo lại khi kích thước màn hình đổi) để vòng hình không cấp phát vài
+// MB và tạo/hủy handle GDI mỗi khung.
 
 import (
 	"fmt"
 	"image"
+	"sync"
 	"syscall"
 	"unsafe"
 )
 
 var (
-	user32 = syscall.NewLazyDLL("user32.dll")
-	gdi32  = syscall.NewLazyDLL("gdi32.dll")
+	user32   = syscall.NewLazyDLL("user32.dll")
+	gdi32    = syscall.NewLazyDLL("gdi32.dll")
 	kernel32 = syscall.NewLazyDLL("kernel32.dll")
 
 	procGetDC               = user32.NewProc("GetDC")
@@ -30,10 +34,11 @@ var (
 )
 
 const (
-	smCXScreen = 0
-	smCYScreen = 1
-	srcCopy    = 0x00CC0020
-	biRGB      = 0
+	smCXScreen   = 0
+	smCYScreen   = 1
+	srcCopy      = 0x00CC0020
+	captureBlt   = 0x40000000 // CAPTUREBLT: chụp cả cửa sổ layered (menu, tooltip)
+	biRGB        = 0
 	dibRGBColors = 0
 )
 
@@ -53,11 +58,8 @@ type bitmapInfoHeader struct {
 }
 
 func initPlatform() {
-	// Console hiển thị đúng tiếng Việt UTF-8.
 	procSetConsoleOutputCP.Call(65001)
-	// Nhận kích thước pixel thật từng màn hình (DPI khác nhau giữa các
-	// màn hình), tránh lệch tọa độ chuột; máy cũ không có hàm thì lùi lại.
-	if r, _, _ := procSetDpiAwarenessCtx.Call(^uintptr(3)); r == 0 { // PER_MONITOR_AWARE_V2 = -4
+	if r, _, _ := procSetDpiAwarenessCtx.Call(^uintptr(3)); r == 0 {
 		procSetProcessDPIAware.Call()
 	}
 }
@@ -68,78 +70,100 @@ func primaryScreenSize() (int, int) {
 	return int(w), int(h)
 }
 
-// screenSize trả kích thước màn hình đang chọn (v7 nhiều màn hình).
 func screenSize() (int, int) {
 	m := currentMonitor()
 	return m.width(), m.height()
 }
 
-// captureScreen chụp màn hình đang chọn, trả ảnh RGBA kích thước thật.
+type capState struct {
+	w, h   int
+	hdcMem uintptr
+	hBmp   uintptr
+	oldObj uintptr
+	img    *image.RGBA
+}
+
+var (
+	capMu sync.Mutex
+	capSt capState
+)
+
+func releaseCapLocked() {
+	if capSt.hdcMem != 0 {
+		if capSt.oldObj != 0 {
+			procSelectObject.Call(capSt.hdcMem, capSt.oldObj)
+		}
+		procDeleteDC.Call(capSt.hdcMem)
+	}
+	if capSt.hBmp != 0 {
+		procDeleteObject.Call(capSt.hBmp)
+	}
+	capSt = capState{}
+}
+
+// captureScreen chụp màn hình đang chọn. Ảnh trả về là bộ đệm dùng
+// chung: khung chụp kế tiếp ghi đè, phía gọi dùng xong trước lần chụp
+// sau (vòng hình đúng như vậy).
 func captureScreen() (*image.RGBA, error) {
 	mon := currentMonitor()
 	w, h := mon.width(), mon.height()
 	if w <= 0 || h <= 0 {
 		return nil, fmt.Errorf("không lấy được kích thước màn hình")
 	}
+	capMu.Lock()
+	defer capMu.Unlock()
 	hdcScreen, _, _ := procGetDC.Call(0)
 	if hdcScreen == 0 {
 		return nil, fmt.Errorf("GetDC thất bại")
 	}
 	defer procReleaseDC.Call(0, hdcScreen)
-
-	hdcMem, _, _ := procCreateCompatibleDC.Call(hdcScreen)
-	if hdcMem == 0 {
-		return nil, fmt.Errorf("CreateCompatibleDC thất bại")
+	if capSt.w != w || capSt.h != h || capSt.hdcMem == 0 {
+		releaseCapLocked()
+		hdcMem, _, _ := procCreateCompatibleDC.Call(hdcScreen)
+		if hdcMem == 0 {
+			return nil, fmt.Errorf("CreateCompatibleDC thất bại")
+		}
+		hBmp, _, _ := procCreateCompatibleBmp.Call(hdcScreen, uintptr(w), uintptr(h))
+		if hBmp == 0 {
+			procDeleteDC.Call(hdcMem)
+			return nil, fmt.Errorf("CreateCompatibleBitmap thất bại")
+		}
+		oldObj, _, _ := procSelectObject.Call(hdcMem, hBmp)
+		capSt = capState{w: w, h: h, hdcMem: hdcMem, hBmp: hBmp, oldObj: oldObj,
+			img: image.NewRGBA(image.Rect(0, 0, w, h))}
 	}
-	defer procDeleteDC.Call(hdcMem)
-
-	hBmp, _, _ := procCreateCompatibleBmp.Call(hdcScreen, uintptr(w), uintptr(h))
-	if hBmp == 0 {
-		return nil, fmt.Errorf("CreateCompatibleBitmap thất bại")
-	}
-	defer procDeleteObject.Call(hBmp)
-
-	oldObj, _, _ := procSelectObject.Call(hdcMem, hBmp)
-	defer procSelectObject.Call(hdcMem, oldObj)
-
-	ok, _, _ := procBitBlt.Call(hdcMem, 0, 0, uintptr(w), uintptr(h), hdcScreen,
-		uintptr(int64(mon.left)), uintptr(int64(mon.top)), srcCopy)
+	ok, _, _ := procBitBlt.Call(capSt.hdcMem, 0, 0, uintptr(w), uintptr(h), hdcScreen,
+		uintptr(int64(mon.left)), uintptr(int64(mon.top)), srcCopy|captureBlt)
 	if ok == 0 {
+		releaseCapLocked()
 		return nil, fmt.Errorf("BitBlt thất bại")
 	}
-
-	// biHeight âm => dữ liệu top-down (dòng đầu là dòng trên cùng của màn hình).
-	bi := bitmapInfoHeader{
-		biSize:        40,
-		biWidth:       int32(w),
-		biHeight:      -int32(h),
-		biPlanes:      1,
-		biBitCount:    32,
-		biCompression: biRGB,
-	}
-	buf := make([]byte, w*h*4)
-	lines, _, _ := procGetDIBits.Call(
-		hdcMem, hBmp, 0, uintptr(h),
-		uintptr(unsafe.Pointer(&buf[0])),
-		uintptr(unsafe.Pointer(&bi)),
-		dibRGBColors,
-	)
+	bi := bitmapInfoHeader{biSize: 40, biWidth: int32(w), biHeight: -int32(h),
+		biPlanes: 1, biBitCount: 32, biCompression: biRGB}
+	img := capSt.img
+	lines, _, _ := procGetDIBits.Call(capSt.hdcMem, capSt.hBmp, 0, uintptr(h),
+		uintptr(unsafe.Pointer(&img.Pix[0])), uintptr(unsafe.Pointer(&bi)), dibRGBColors)
 	if lines == 0 {
+		releaseCapLocked()
 		return nil, fmt.Errorf("GetDIBits thất bại")
 	}
-
-	// GDI trả BGRA; đổi sang RGBA cho image/jpeg.
-	img := image.NewRGBA(image.Rect(0, 0, w, h))
-	for i := 0; i+3 < len(buf); i += 4 {
-		img.Pix[i+0] = buf[i+2] // R
-		img.Pix[i+1] = buf[i+1] // G
-		img.Pix[i+2] = buf[i+0] // B
-		img.Pix[i+3] = 255      // A
+	pix := img.Pix
+	for i := 0; i+3 < len(pix); i += 4 {
+		pix[i], pix[i+2] = pix[i+2], pix[i]
 	}
 	return img, nil
 }
 
-// scaleDown thu nhỏ ảnh sao cho chiều rộng không quá maxW (nearest neighbor).
+var (
+	scaleMu  sync.Mutex
+	scaleDst *image.RGBA
+	scaleMap []int
+	scaleKey [4]int
+)
+
+// scaleDown thu nhỏ sao cho chiều rộng không quá maxW (nearest
+// neighbor, bảng ánh xạ cột đệm sẵn). Ảnh trả về là bộ đệm dùng chung;
+// không cần thu nhỏ thì trả nguyên ảnh nguồn.
 func scaleDown(src *image.RGBA, maxW int) *image.RGBA {
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()
@@ -151,14 +175,25 @@ func scaleDown(src *image.RGBA, maxW int) *image.RGBA {
 	if nh < 1 {
 		nh = 1
 	}
-	dst := image.NewRGBA(image.Rect(0, 0, nw, nh))
+	scaleMu.Lock()
+	defer scaleMu.Unlock()
+	if scaleDst == nil || scaleDst.Bounds().Dx() != nw || scaleDst.Bounds().Dy() != nh {
+		scaleDst = image.NewRGBA(image.Rect(0, 0, nw, nh))
+	}
+	key := [4]int{w, h, nw, nh}
+	if scaleKey != key {
+		scaleMap = make([]int, nw)
+		for x := 0; x < nw; x++ {
+			scaleMap[x] = x * w / nw * 4
+		}
+		scaleKey = key
+	}
+	dst := scaleDst
 	for y := 0; y < nh; y++ {
-		sy := y * h / nh
-		srcRow := sy * src.Stride
+		srcRow := y * h / nh * src.Stride
 		dstRow := y * dst.Stride
 		for x := 0; x < nw; x++ {
-			sx := x * w / nw
-			si := srcRow + sx*4
+			si := srcRow + scaleMap[x]
 			di := dstRow + x*4
 			copy(dst.Pix[di:di+4], src.Pix[si:si+4])
 		}

@@ -11,6 +11,9 @@ import android.Manifest;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Rect;
 import android.graphics.PixelFormat;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
@@ -91,7 +94,10 @@ public class HostService extends Service {
     /** MainActivity: đổi hồ sơ quyền xong gọi để viền màu cập nhật ngay. */
     public static void refreshProfileUi() {
         HostService h = instance;
-        if (h != null) h.updateBorderOverlay();
+        if (h != null) {
+            h.cachedProfile = h.readProfile();
+            h.updateBorderOverlay();
+        }
     }
 
     /** MainActivity: chấp nhận/từ chối viewer đang chờ. */
@@ -204,6 +210,25 @@ public class HostService extends Service {
     private volatile boolean micPlaying;
     private final BlockingQueue<byte[]> micQueue = new ArrayBlockingQueue<>(12);
 
+    // Bitmap/buffer tái dùng trên luồng chụp (10.2): trước đây mỗi khung
+    // cấp phát bitmap toàn màn hình + bản cắt + bản thu nhỏ + JPEG trung
+    // gian, GC chạy liên tục gây khựng hình và hao pin.
+    private Bitmap captureBitmap;
+    private Bitmap scaledBitmap;
+    private Canvas scaledCanvas;
+    private final Paint scalePaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final Rect srcRect = new Rect();
+    private final Rect dstRect = new Rect();
+    private final ByteArrayOutputStream jpegOut = new ByteArrayOutputStream(128 * 1024);
+    private final java.util.Map<Long, Bitmap> cellBitmaps = new java.util.HashMap<>();
+    private final Canvas cellCanvas = new Canvas();
+    private int[] cellPixels;
+    private long lastWakeRenewAt;
+    private volatile int cachedProfile = PROFILE_FULL;
+    private SharedPreferences.OnSharedPreferenceChangeListener profileListener;
+    private final java.util.concurrent.atomic.AtomicBoolean lsBusy =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+
     private int screenW, screenH, densityDpi;
     private volatile boolean stopping;
     private long lastFrameAt;
@@ -269,6 +294,15 @@ public class HostService extends Service {
             @Override public void sendText(String json) { sendJson(json); }
         });
         clipboardSync.start();
+        cachedProfile = readProfile();
+        profileListener = (sp, key) -> {
+            if (KEY_HOST_PROFILE.equals(key)) {
+                cachedProfile = readProfile();
+                updateBorderOverlay();
+            }
+        };
+        getSharedPreferences("dieukhienxa", MODE_PRIVATE)
+                .registerOnSharedPreferenceChangeListener(profileListener);
         status = "Đang kết nối máy chủ…";
         updateWakeLock(false);
         try {
@@ -370,10 +404,15 @@ public class HostService extends Service {
                         PowerManager.PARTIAL_WAKE_LOCK, "dkx:host");
                 wakeLock.setReferenceCounted(false);
             }
-            if (active == wakeLockActive && wakeLock.isHeld()) return;
+            long now = System.currentTimeMillis();
+            if (active == wakeLockActive && wakeLock.isHeld()
+                    && (!active || now - lastWakeRenewAt < 5 * 60_000)) return;
             if (wakeLock.isHeld()) wakeLock.release();
             wakeLockActive = active;
-            if (active) wakeLock.acquire();
+            lastWakeRenewAt = now;
+            // Có hạn 30 phút, gia hạn khi đang gửi hình: phiên kẹt/mất
+            // sự kiện ngắt không giữ CPU vô hạn hao pin.
+            if (active) wakeLock.acquire(30 * 60_000);
             else wakeLock.acquire(60_000);
         } catch (Exception ignored) { }
     }
@@ -404,7 +443,9 @@ public class HostService extends Service {
             }
         }, captureHandler);
 
-        imageReader = ImageReader.newInstance(screenW, screenH, PixelFormat.RGBA_8888, 2);
+        // 3 ảnh đệm: acquireLatestImage bỏ khung cũ, nhà sản xuất ít bị
+        // chặn hơn khi nén JPEG chậm một nhịp.
+        imageReader = ImageReader.newInstance(screenW, screenH, PixelFormat.RGBA_8888, 3);
         virtualDisplay = projection.createVirtualDisplay(
                 "DieuKhienXa", screenW, screenH, densityDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
@@ -421,6 +462,7 @@ public class HostService extends Service {
             if (!peerOn || !peerApproved || blankOn || ws == null || !ws.isOpen()) return;
             if (now - lastFrameAt < qualityGapMs) return;
             lastFrameAt = now;
+            if (now - lastWakeRenewAt > 5 * 60_000) updateWakeLock(true);
 
             int frameW = image.getWidth(), frameH = image.getHeight();
             if (frameW > 0 && frameH > 0
@@ -438,48 +480,57 @@ public class HostService extends Service {
             int pixelStride = plane.getPixelStride();
             int rowStride = plane.getRowStride();
             int rowPadding = rowStride - pixelStride * frameW;
-            Bitmap bitmap = Bitmap.createBitmap(
-                    frameW + rowPadding / pixelStride, frameH, Bitmap.Config.ARGB_8888);
-            bitmap.copyPixelsFromBuffer(buffer);
-            if (rowPadding > 0) {
-                Bitmap cropped = Bitmap.createBitmap(bitmap, 0, 0, frameW, frameH);
-                bitmap.recycle();
-                bitmap = cropped;
-            }
-            // Màn hình tĩnh: lấy mẫu 16x16 điểm, giống khung trước thì
-            // bỏ qua nén/gửi (đỡ CPU + mạng + pin). Vẫn phải qua được
-            // mốc khung đầy đủ định kỳ ~5 giây (v11) nên điều kiện bỏ
-            // qua xét cả lastFullFrameAt.
-            int hash = sampleHash(bitmap);
-            if (hash == lastFrameHash && now - lastSentFrameAt < 4000
-                    && now - lastFullFrameAt < 5000) {
-                bitmap.recycle();
+            // Màn hình tĩnh: băm mẫu thẳng từ bộ đệm ảnh, giống khung
+            // trước thì bỏ qua TRƯỚC khi tạo/copy bitmap nào (trước đây
+            // copy toàn màn hình rồi mới biết tĩnh). Khung đầy đủ định
+            // kỳ 10 giây làm nhịp sống/đồng bộ lại ô lưới.
+            int hash = sampleHashBuffer(buffer, frameW, frameH, rowStride, pixelStride);
+            if (hash == lastFrameHash && !needFullFrame
+                    && now - lastFullFrameAt < 10_000) {
                 return;
             }
             lastFrameHash = hash;
-            if (bitmap.getWidth() > qualityMaxW) {
-                int w = qualityMaxW;
-                int h = Math.max(1, bitmap.getHeight() * w / bitmap.getWidth());
-                Bitmap scaled = Bitmap.createScaledBitmap(bitmap, w, h, true);
-                bitmap.recycle();
-                bitmap = scaled;
+            int capW = frameW + rowPadding / pixelStride;
+            if (captureBitmap == null || captureBitmap.getWidth() != capW
+                    || captureBitmap.getHeight() != frameH) {
+                if (captureBitmap != null) captureBitmap.recycle();
+                captureBitmap = Bitmap.createBitmap(capW, frameH,
+                        Bitmap.Config.ARGB_8888);
             }
-            sendFrameGrid(bitmap, now);
-            bitmap.recycle();
+            buffer.position(0);
+            captureBitmap.copyPixelsFromBuffer(buffer);
+            int targetW = Math.min(frameW, qualityMaxW);
+            int targetH = targetW == frameW ? frameH
+                    : Math.max(1, frameH * targetW / frameW);
+            if (scaledBitmap == null || scaledBitmap.getWidth() != targetW
+                    || scaledBitmap.getHeight() != targetH) {
+                if (scaledBitmap != null) scaledBitmap.recycle();
+                scaledBitmap = Bitmap.createBitmap(targetW, targetH,
+                        Bitmap.Config.ARGB_8888);
+                scaledCanvas = new Canvas(scaledBitmap);
+            }
+            srcRect.set(0, 0, frameW, frameH);
+            dstRect.set(0, 0, targetW, targetH);
+            scaledCanvas.drawBitmap(captureBitmap, srcRect, dstRect, scalePaint);
+            sendFrameGrid(scaledBitmap, now);
         } catch (Exception ignored) {
         } finally {
             if (image != null) image.close();
         }
     }
 
-    private static int sampleHash(Bitmap bmp) {
-        int w = bmp.getWidth(), h = bmp.getHeight();
+    /** Băm mẫu 16x16 điểm thẳng từ bộ đệm RGBA, không cần bitmap. */
+    private static int sampleHashBuffer(ByteBuffer buf, int w, int h,
+                                        int rowStride, int pixelStride) {
         int hash = w * 31 + h;
+        int limit = buf.capacity();
         for (int gy = 0; gy < 16; gy++) {
             int y = Math.min(h - 1, (gy * h) / 16);
+            int rowOff = y * rowStride;
             for (int gx = 0; gx < 16; gx++) {
                 int x = Math.min(w - 1, (gx * w) / 16);
-                hash = hash * 31 + bmp.getPixel(x, y);
+                int off = rowOff + x * pixelStride;
+                hash = hash * 31 + (off + 4 <= limit ? buf.getInt(off) : 0);
             }
         }
         return hash;
@@ -490,14 +541,16 @@ public class HostService extends Service {
         b[off + 1] = (byte) ((v >> 8) & 0xFF);
     }
 
-    /** Băm mẫu 8x8 điểm trong một ô lưới để phát hiện ô thay đổi. */
-    private static int cellHash(Bitmap bmp, int x0, int y0, int x1, int y1) {
+    /** Băm mẫu 8x8 điểm trong một ô từ mảng pixel lấy hàng loạt
+     *  (getPixel từng điểm là hàng nghìn lần gọi JNI mỗi khung). */
+    private static int cellHash(int[] px, int w, int x0, int y0, int x1, int y1) {
         int hash = (x1 - x0) * 31 + (y1 - y0);
         for (int gy = 0; gy < 8; gy++) {
             int y = y0 + Math.min(y1 - y0 - 1, (gy * (y1 - y0)) / 8);
+            int rowOff = y * w;
             for (int gx = 0; gx < 8; gx++) {
                 int x = x0 + Math.min(x1 - x0 - 1, (gx * (x1 - x0)) / 8);
-                hash = hash * 31 + bmp.getPixel(x, y);
+                hash = hash * 31 + px[rowOff + x];
             }
         }
         return hash;
@@ -520,12 +573,16 @@ public class HostService extends Service {
         int rows = Math.max(4, Math.min(6, Math.round(h / 200f)));
         cols = Math.min(cols, Math.max(1, w));
         rows = Math.min(rows, Math.max(1, h));
+        if (cellPixels == null || cellPixels.length < w * h) {
+            cellPixels = new int[w * h];
+        }
+        bitmap.getPixels(cellPixels, 0, w, 0, 0, w, h);
         int[] hashes = new int[cols * rows];
         for (int r = 0; r < rows; r++) {
             int y0 = r * h / rows, y1 = (r + 1) * h / rows;
             for (int c = 0; c < cols; c++) {
                 int x0 = c * w / cols, x1 = (c + 1) * w / cols;
-                hashes[r * cols + c] = cellHash(bitmap, x0, y0, x1, y1);
+                hashes[r * cols + c] = cellHash(cellPixels, w, x0, y0, x1, y1);
             }
         }
         boolean sameGrid = lastCellHashes != null
@@ -539,20 +596,19 @@ public class HostService extends Service {
             }
         }
         boolean full = needFullFrame || !sameGrid
-                || now - lastFullFrameAt >= 5000
+                || now - lastFullFrameAt >= 10_000
                 || changed * 2 > hashes.length;
         if (!full && changed == 0) {
             // Tĩnh và chưa tới mốc khung đầy đủ định kỳ: không gửi gì.
             return;
         }
         if (full) {
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            bitmap.compress(Bitmap.CompressFormat.JPEG, qualityJpeg, out);
-            byte[] jpeg = out.toByteArray();
-            byte[] msg = new byte[jpeg.length + 1];
-            msg[0] = 0x01;
-            System.arraycopy(jpeg, 0, msg, 1, jpeg.length);
-            ws.sendBinary(msg);
+            // Ghi byte loại trước rồi nén nối vào: một lần copy duy nhất
+            // khi toByteArray, không mảng JPEG trung gian + mảng tin.
+            jpegOut.reset();
+            jpegOut.write(0x01);
+            bitmap.compress(Bitmap.CompressFormat.JPEG, qualityJpeg, jpegOut);
+            ws.sendBinary(jpegOut.toByteArray());
             lastFullFrameAt = now;
             needFullFrame = false;
         } else {
@@ -562,13 +618,25 @@ public class HostService extends Service {
                     int idx = r * cols + c;
                     if (hashes[idx] == lastCellHashes[idx]) continue;
                     int x0 = c * w / cols, x1 = (c + 1) * w / cols;
-                    Bitmap cell = Bitmap.createBitmap(
-                            bitmap, x0, y0, x1 - x0, y1 - y0);
-                    ByteArrayOutputStream out = new ByteArrayOutputStream();
-                    cell.compress(Bitmap.CompressFormat.JPEG, qualityJpeg, out);
-                    cell.recycle();
-                    byte[] jpeg = out.toByteArray();
-                    byte[] msg = new byte[17 + jpeg.length];
+                    int cw = x1 - x0, ch = y1 - y0;
+                    long cellKey = ((long) cw << 32) | (ch & 0xFFFFFFFFL);
+                    Bitmap cell = cellBitmaps.get(cellKey);
+                    if (cell == null) {
+                        if (cellBitmaps.size() >= 6) {
+                            for (Bitmap old : cellBitmaps.values()) old.recycle();
+                            cellBitmaps.clear();
+                        }
+                        cell = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888);
+                        cellBitmaps.put(cellKey, cell);
+                    }
+                    cellCanvas.setBitmap(cell);
+                    srcRect.set(x0, y0, x1, y1);
+                    dstRect.set(0, 0, cw, ch);
+                    cellCanvas.drawBitmap(bitmap, srcRect, dstRect, null);
+                    jpegOut.reset();
+                    for (int k = 0; k < 17; k++) jpegOut.write(0);
+                    cell.compress(Bitmap.CompressFormat.JPEG, qualityJpeg, jpegOut);
+                    byte[] msg = jpegOut.toByteArray();
                     msg[0] = 0x05;
                     msg[1] = (byte) cols;
                     msg[2] = (byte) rows;
@@ -579,7 +647,6 @@ public class HostService extends Service {
                     putU16le(msg, 11, y1 - y0);
                     putU16le(msg, 13, w);
                     putU16le(msg, 15, h);
-                    System.arraycopy(jpeg, 0, msg, 17, jpeg.length);
                     ws.sendBinary(msg);
                 }
             }
@@ -630,9 +697,15 @@ public class HostService extends Service {
                     }
                 });
                 ws.setEncryption(code, pass);
+                long sessionStart = System.currentTimeMillis();
                 try {
                     ws.connect(); // blocks until closed
-                    backoff = 500;
+                    // Chỉ reset backoff khi phiên sống đủ lâu: máy chủ
+                    // đóng ngay lặp lại mà reset 500ms là nối lại dồn dập
+                    // hao pin/mạng vô hạn.
+                    if (System.currentTimeMillis() - sessionStart > 30_000) {
+                        backoff = 500;
+                    }
                 } catch (Exception e) {
                     if (!stopping) status = "Không kết nối được: " + e.getMessage();
                 }
@@ -667,8 +740,11 @@ public class HostService extends Service {
         }
     }
 
-    /** Hồ sơ quyền hiện tại (v11); giá trị lạ coi như Toàn quyền. */
-    private int hostProfile() {
+    /** Hồ sơ quyền hiện tại (v11), đọc từ cache: trước đây đọc
+     *  SharedPreferences cho từng lệnh/chunk file/gói tiếng. */
+    private int hostProfile() { return cachedProfile; }
+
+    private int readProfile() {
         try {
             int p = getSharedPreferences("dieukhienxa", MODE_PRIVATE)
                     .getInt(KEY_HOST_PROFILE, PROFILE_FULL);
@@ -820,7 +896,7 @@ public class HostService extends Service {
     }
 
     private void handleCommand(String json) {
-        String t = Json.str(json, "t");
+        String t = Json.type(json);
         if (t == null) return;
         switch (t) {
             case "peer": {
@@ -1160,7 +1236,9 @@ public class HostService extends Service {
     }
 
     private void sendLsResult(String path) {
+        if (!lsBusy.compareAndSet(false, true)) return;
         new Thread(() -> {
+          try {
             File dir = resolveAllowed(path);
             if (dir == null || !dir.isDirectory()) {
                 sendJson("{\"t\":\"ls-result\",\"path\":\""
@@ -1196,6 +1274,9 @@ public class HostService extends Service {
             }
             sb.append("]}");
             sendJson(sb.toString());
+          } finally {
+            lsBusy.set(false);
+          }
         }, "dkx-ls").start();
     }
 
@@ -1301,14 +1382,17 @@ public class HostService extends Service {
             audioRecord.startRecording();
             audioOn = true;
             audioThread = new Thread(() -> {
-                byte[] buf = new byte[3200]; // 100ms of 16kHz mono PCM16
+                byte[] msg = new byte[3201]; // 0x03 + 100ms PCM16 16kHz mono
+                msg[0] = 0x03;
                 while (audioOn && !stopping) {
-                    int n = audioRecord.read(buf, 0, buf.length);
+                    AudioRecord rec = audioRecord;
+                    if (rec == null) break;
+                    int n = rec.read(msg, 1, 3200);
                     if (n > 0 && peerOn && ws != null && ws.isOpen()) {
-                        byte[] msg = new byte[n + 1];
-                        msg[0] = 0x03;
-                        System.arraycopy(buf, 0, msg, 1, n);
-                        ws.sendBinary(msg);
+                        // sendBinary đồng bộ (mã hóa/copy vào khung) nên
+                        // tái dùng buffer an toàn; gói ngắn hiếm mới cắt.
+                        ws.sendBinary(n == 3200 ? msg
+                                : java.util.Arrays.copyOf(msg, n + 1));
                     } else if (n < 0) {
                         break;
                     }
@@ -1341,11 +1425,11 @@ public class HostService extends Service {
     private void queueMicAudio(byte[] data) {
         if (data.length < 2) return;
         startMicPlayback();
-        byte[] pcm = new byte[data.length - 1];
-        System.arraycopy(data, 1, pcm, 0, pcm.length);
-        if (!micQueue.offer(pcm)) {
+        // Giữ nguyên mảng gói (byte đầu là loại), phát từ offset 1:
+        // khỏi copy PCM mỗi 100ms.
+        if (!micQueue.offer(data)) {
             micQueue.poll();
-            micQueue.offer(pcm);
+            micQueue.offer(data);
         }
     }
 
@@ -1375,7 +1459,7 @@ public class HostService extends Service {
                     try {
                         byte[] chunk = micQueue.take();
                         AudioTrack t = micTrack;
-                        if (t != null) t.write(chunk, 0, chunk.length);
+                        if (t != null) t.write(chunk, 1, chunk.length - 1);
                     } catch (InterruptedException e) {
                         break;
                     } catch (Exception ignored) { }
@@ -1410,6 +1494,13 @@ public class HostService extends Service {
         pendingAccept = false;
         peerApproved = false;
         if (clipboardSync != null) clipboardSync.stop();
+        if (profileListener != null) {
+            try {
+                getSharedPreferences("dieukhienxa", MODE_PRIVATE)
+                        .unregisterOnSharedPreferenceChangeListener(profileListener);
+            } catch (Exception ignored) { }
+            profileListener = null;
+        }
         ControlAccessibilityService svc = ControlAccessibilityService.get();
         if (svc != null) {
             svc.hideBlankOverlay();
@@ -1417,7 +1508,11 @@ public class HostService extends Service {
         }
         stopAudio();
         stopMicPlayback();
-        if (fileTransfer != null) fileTransfer.cancelAll();
+        if (fileTransfer != null) fileTransfer.shutdown();
+        if (captureBitmap != null) { captureBitmap.recycle(); captureBitmap = null; }
+        if (scaledBitmap != null) { scaledBitmap.recycle(); scaledBitmap = null; }
+        for (Bitmap cell : cellBitmaps.values()) cell.recycle();
+        cellBitmaps.clear();
         peerOn = false;
         viewers = 0;
         status = "";

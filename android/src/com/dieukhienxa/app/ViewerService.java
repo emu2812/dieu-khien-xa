@@ -27,16 +27,17 @@ public class ViewerService extends Service {
 
     private String code = "";
     private String pass = "";
+    private String shownText = null;
+    private long lastShownAt;
+    private boolean channelReady;
+    private long lastWakeRenewAt;
     private PowerManager.WakeLock wakeLock;
 
     /** ViewerActivity gọi để cập nhật dòng trạng thái trên thông báo. */
     public static void updateStatus(String text) {
         lastText = text == null ? "" : text;
         ViewerService s = instance;
-        if (s != null) {
-            s.acquireWakeLock();
-            s.showNotification();
-        }
+        if (s != null) s.showNotification();
     }
 
     @Override
@@ -61,10 +62,20 @@ public class ViewerService extends Service {
     }
 
     private void showNotification() {
+        // Chỉ vẽ lại thông báo khi chữ đổi và cách lần trước >1 giây:
+        // trước đây mỗi cập nhật trạng thái đều tạo kênh + startForeground
+        // + gia hạn wakelock, tốn CPU và làm thông báo nhấp nháy.
+        long now = System.currentTimeMillis();
+        if (lastText.equals(shownText) && now - lastShownAt < 60_000) return;
+        if (now - lastShownAt < 1000 && shownText != null) return;
+        shownText = lastText;
+        lastShownAt = now;
+        acquireWakeLock();
         NotificationManager nm = (NotificationManager)
                 getSystemService(NOTIFICATION_SERVICE);
         if (nm == null) return;
-        if (Build.VERSION.SDK_INT >= 26) {
+        if (Build.VERSION.SDK_INT >= 26 && !channelReady) {
+            channelReady = true;
             nm.createNotificationChannel(new NotificationChannel(
                     "viewer", "Điều Khiển Xa đang điều khiển",
                     NotificationManager.IMPORTANCE_LOW));
@@ -102,7 +113,18 @@ public class ViewerService extends Service {
         }
     }
 
+    /** ViewerActivity gọi định kỳ: gia hạn wakelock 15 phút khi sắp hết,
+     *  phiên nền dài không bị CPU ngủ cắt kết nối, cũng không giữ vô hạn. */
+    public static void renewWakeLock() {
+        ViewerService s = instance;
+        if (s != null) s.acquireWakeLock();
+    }
+
     private void acquireWakeLock() {
+        long now = System.currentTimeMillis();
+        if (wakeLock != null && wakeLock.isHeld()
+                && now - lastWakeRenewAt < 5 * 60_000) return;
+        lastWakeRenewAt = now;
         try {
             if (wakeLock != null && wakeLock.isHeld()) {
                 wakeLock.acquire(15 * 60_000);

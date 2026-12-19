@@ -82,6 +82,30 @@ public class ViewerActivity extends Activity {
     // Chỉ đụng từ luồng WS (handleBinary), UI chỉ hiển thị.
     private Bitmap composite;
     private Canvas compositeCanvas;
+    // Hộp thư khung hình (10.2): luồng mạng chỉ bỏ gói vào hàng đợi,
+    // luồng giải mã riêng xử lý. Giải mã không kịp thì bỏ khung/ô cũ
+    // và xin khung đầy đủ, thay vì để khung cũ xếp hàng trong socket
+    // làm hình trễ dần (lỗi kinh điển của app điều khiển từ xa).
+    private final java.util.concurrent.ArrayBlockingQueue<byte[]> frameQueue =
+            new java.util.concurrent.ArrayBlockingQueue<>(24);
+    private Thread decodeThread;
+    private volatile long lastFullRequestAt;
+    private final BitmapFactory.Options decodeOpts = new BitmapFactory.Options();
+    private Bitmap decodeReuse;
+    private final float[] rectBuf = new float[4];
+    private final float[] normA = new float[2];
+    private final float[] normB = new float[2];
+    private volatile String lastStatusText = "";
+    private long lastMoveSentAt;
+    private float pendingMoveX, pendingMoveY;
+    private boolean hasPendingMove;
+    private final Runnable moveSender = () -> {
+        if (!hasPendingMove) return;
+        hasPendingMove = false;
+        lastMoveSentAt = System.currentTimeMillis();
+        float[] n = normalize(pendingMoveX, pendingMoveY, normA);
+        if (n != null) send(pt("move", n[0], n[1]));
+    };
     private final AtomicBoolean frameUiPending = new AtomicBoolean(false);
     private long lastTileCountedAt;
     private WsClient ws;
@@ -153,6 +177,8 @@ public class ViewerActivity extends Activity {
             if (peerOn) {
                 send("{\"t\":\"ping2\",\"ts\":" + System.currentTimeMillis() + "}");
             }
+            ViewerService.renewWakeLock();
+            ViewerService.updateStatus(lastStatusText);
             ui.postDelayed(this, 3000);
         }
     };
@@ -198,6 +224,23 @@ public class ViewerActivity extends Activity {
             @Override public void sendText(String json) { send(json); }
         });
         clipboardSync.start();
+        decodeOpts.inMutable = true;
+        decodeOpts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+        decodeThread = new Thread(() -> {
+            while (!stopping) {
+                byte[] data;
+                try { data = frameQueue.take(); }
+                catch (InterruptedException e) { break; }
+                if (data.length == 0) continue;
+                if (data[0] == 0x01) { framesReceived++; showFrame(data, 1); }
+                else if (data[0] == 0x05) showTile(data);
+                else if ((data[0] & 0xFF) == 0xFF) {
+                    framesReceived++; showFrame(data, 0);
+                }
+            }
+        }, "dkx-viewer-decode");
+        decodeThread.setDaemon(true);
+        decodeThread.start();
         buildUi();
         startKeepAliveService();
         connectLoop();
@@ -450,9 +493,12 @@ public class ViewerActivity extends Activity {
                 });
                 if (invite == null) ws.setEncryption(code, pass);
                 ws.setSendEncryptionEnabled(control);
+                long sessionStart = System.currentTimeMillis();
                 try {
                     ws.connect();
-                    backoff = 500;
+                    if (System.currentTimeMillis() - sessionStart > 30_000) {
+                        backoff = 500;
+                    }
                 } catch (Exception e) {
                     if (!stopping) {
                         setStatus(invite != null
@@ -482,7 +528,7 @@ public class ViewerActivity extends Activity {
     }
 
     private void handleText(String json) {
-        String t = Json.str(json, "t");
+        String t = Json.type(json);
         if (t == null) return;
         switch (t) {
             case "role": {
@@ -782,16 +828,50 @@ public class ViewerActivity extends Activity {
     private void handleBinary(byte[] data) {
         if (data.length == 0) return;
         switch (data[0]) {
-            case 0x01: framesReceived++; showFrame(data, 1); break;
+            case 0x01:
+            case 0x05:
+                offerFrame(data);
+                break;
             case 0x02: if (fileTransfer != null) fileTransfer.handleChunk(data); break;
             case 0x03: queueAudio(data); break;
             case 0x04: queueMicAudio(data); break;
-            case 0x05: showTile(data); break;
             default:
                 // Legacy v1 frame without type byte (raw JPEG starts 0xFF).
-                if ((data[0] & 0xFF) == 0xFF) { framesReceived++; showFrame(data, 0); }
+                if ((data[0] & 0xFF) == 0xFF) offerFrame(data);
                 break;
         }
+    }
+
+    /** Bỏ gói hình vào hộp thư; đầy nghĩa là giải mã chậm hơn mạng:
+     *  vứt hết gói cũ, giữ gói mới nhất và xin khung đầy đủ đồng bộ lại
+     *  (ô lưới bị vứt sẽ được khung đầy đủ lấp). */
+    private void offerFrame(byte[] data) {
+        if (frameQueue.offer(data)) return;
+        frameQueue.clear();
+        frameQueue.offer(data);
+        long now = System.currentTimeMillis();
+        if (control && peerOn && now - lastFullRequestAt > 2000) {
+            lastFullRequestAt = now;
+            String q = qualityIdx == 0 ? "smooth" : qualityIdx == 2 ? "sharp" : "auto";
+            send("{\"t\":\"quality\",\"q\":\"" + q + "\"}");
+        }
+    }
+
+    /** Giải mã JPEG tái dùng bitmap cũ (inBitmap), khỏi cấp phát mỗi khung. */
+    private Bitmap decodeJpeg(byte[] data, int off, int len) {
+        decodeOpts.inBitmap = decodeReuse;
+        Bitmap bmp = null;
+        try {
+            bmp = BitmapFactory.decodeByteArray(data, off, len, decodeOpts);
+        } catch (IllegalArgumentException e) {
+            bmp = null; // bitmap tái dùng không hợp kích thước/cấu hình
+        }
+        if (bmp == null && decodeReuse != null) {
+            decodeOpts.inBitmap = null;
+            bmp = BitmapFactory.decodeByteArray(data, off, len, decodeOpts);
+        }
+        if (bmp != null) decodeReuse = bmp;
+        return bmp;
     }
 
     private static int u16le(byte[] b, int off) {
@@ -816,7 +896,7 @@ public class ViewerActivity extends Activity {
         ui.post(() -> {
             frameUiPending.set(false);
             Bitmap bmp = composite;
-            if (bmp != null) {
+            if (bmp != null && screen != null) {
                 screen.setImageBitmap(bmp);
                 screen.invalidate();
             }
@@ -824,7 +904,7 @@ public class ViewerActivity extends Activity {
     }
 
     private void showFrame(byte[] jpeg, int offset) {
-        Bitmap bmp = BitmapFactory.decodeByteArray(jpeg, offset, jpeg.length - offset);
+        Bitmap bmp = decodeJpeg(jpeg, offset, jpeg.length - offset);
         if (bmp == null) return;
         // Tỉ lệ khung thật quyết định tọa độ (xoay máy kia/đổi màn hình
         // làm info cũ lệch tỉ lệ); kích thước đã co theo chất lượng vẫn
@@ -832,7 +912,7 @@ public class ViewerActivity extends Activity {
         remoteW = bmp.getWidth(); remoteH = bmp.getHeight();
         if (!ensureComposite(remoteW, remoteH)) return;
         compositeCanvas.drawBitmap(bmp, 0, 0, null);
-        bmp.recycle();
+        // bmp là bitmap tái dùng cho khung sau, không recycle.
         lastFrame = composite; // khung mới nhất để in (v9)
         postFrameToUi();
     }
@@ -851,12 +931,12 @@ public class ViewerActivity extends Activity {
         int w = u16le(data, 9), h = u16le(data, 11);
         int frameW = u16le(data, 13), frameH = u16le(data, 15);
         if (w <= 0 || h <= 0 || !ensureComposite(frameW, frameH)) return;
-        Bitmap tile = BitmapFactory.decodeByteArray(data, 17, data.length - 17);
+        Bitmap tile = decodeJpeg(data, 17, data.length - 17);
         if (tile == null) return;
         remoteW = frameW; remoteH = frameH;
         compositeCanvas.drawBitmap(tile, null,
                 new Rect(x, y, x + w, y + h), null);
-        tile.recycle();
+        // tile tái dùng cho ô sau, không recycle.
         lastFrame = composite;
         // Nhiều ô của cùng một khung đến sát nhau: chỉ đếm ~1 khung
         // mỗi 40ms cho bộ đo fps/chất lượng tự động khỏi phồng số.
@@ -869,6 +949,8 @@ public class ViewerActivity extends Activity {
     }
 
     private void setStatus(String s) {
+        if (s.equals(lastStatusText)) return;
+        lastStatusText = s;
         ui.post(() -> statusView.setText(s));
         ViewerService.updateStatus(s);
     }
@@ -897,7 +979,7 @@ public class ViewerActivity extends Activity {
             // Chỉ-xem (v9): máy chủ chỉ cho chat/ping2/ping, và phải
             // đi dạng thường (gói enc bị chặn). Mọi lệnh khác bỏ tại đây
             // kể cả khi nút chưa kịp khóa.
-            String t = Json.str(json, "t");
+            String t = Json.type(json);
             if ("chat".equals(t) || "ping2".equals(t) || "ping".equals(t)) {
                 c.sendPlainText(json);
             }
@@ -1017,11 +1099,13 @@ public class ViewerActivity extends Activity {
     private void sendKey(String k) { send("{\"t\":\"key\",\"k\":\"" + k + "\"}"); }
 
     private String pt(String t, float nx, float ny) {
-        return String.format(Locale.US, "{\"t\":\"%s\",\"x\":%.4f,\"y\":%.4f}", t, nx, ny);
+        // Gói chạm gửi liên tục: ghép chuỗi tay thay String.format.
+        return "{\"t\":\"" + t + "\",\"x\":" + Math.round(nx * 10000) / 10000.0
+                + ",\"y\":" + Math.round(ny * 10000) / 10000.0 + "}";
     }
 
     private void sendDown(float viewX, float viewY) {
-        float[] n = normalize(viewX, viewY);
+        float[] n = normalize(viewX, viewY, normA);
         if (n != null) send(pt("down", n[0], n[1]));
     }
 
@@ -1031,11 +1115,15 @@ public class ViewerActivity extends Activity {
         if (vw == 0 || vh == 0 || remoteW == 0 || remoteH == 0) return null;
         float scale = Math.min((float) vw / remoteW, (float) vh / remoteH);
         float dispW = remoteW * scale, dispH = remoteH * scale;
-        return new float[]{(vw - dispW) / 2f, (vh - dispH) / 2f, dispW, dispH};
+        rectBuf[0] = (vw - dispW) / 2f;
+        rectBuf[1] = (vh - dispH) / 2f;
+        rectBuf[2] = dispW;
+        rectBuf[3] = dispH;
+        return rectBuf;
     }
 
     /** Map a touch point in the ImageView to normalized 0..1 remote coords. */
-    private float[] normalize(float vx, float vy) {
+    private float[] normalize(float vx, float vy, float[] out) {
         // Đảo biến đổi thu phóng (pivot 0,0): điểm chạm -> tọa độ gốc.
         vx = (vx - zoomTx) / zoomScale;
         vy = (vy - zoomTy) / zoomScale;
@@ -1046,7 +1134,9 @@ public class ViewerActivity extends Activity {
         // Chạm vào viền đen ngoài hình không phải chạm mép màn hình máy
         // kia: bỏ qua thay vì kẹp về mép (trước đây dễ bấm nhầm mép).
         if (nx < 0f || nx > 1f || ny < 0f || ny > 1f) return null;
-        return new float[]{nx, ny};
+        out[0] = nx;
+        out[1] = ny;
+        return out;
     }
 
     private boolean onScreenTouch(View v, MotionEvent e) {
@@ -1055,7 +1145,7 @@ public class ViewerActivity extends Activity {
                 // Ngón thứ hai: bắt đầu chụm thu phóng, hủy chạm/vuốt đang dở.
                 ui.removeCallbacks(holdChecker);
                 if (holdMode) {
-                    float[] b = normalize(e.getX(0), e.getY(0));
+                    float[] b = normalize(e.getX(0), e.getY(0), normA);
                     if (b != null) send(pt("up", b[0], b[1]));
                     holdMode = false;
                 }
@@ -1101,8 +1191,23 @@ public class ViewerActivity extends Activity {
                     }
                 }
                 if (holdMode) {
-                    float[] n = normalize(e.getX(), e.getY());
-                    if (n != null) send(pt("move", n[0], n[1]));
+                    // Gộp vuốt về tối đa ~60 gói/giây, giữ điểm mới nhất:
+                    // màn hình 120Hz gửi mọi sự kiện là ngập mạng + mã hóa
+                    // trên luồng giao diện, máy kia cũng không xử lý kịp.
+                    long nowMs = System.currentTimeMillis();
+                    if (nowMs - lastMoveSentAt >= 16) {
+                        hasPendingMove = false;
+                        lastMoveSentAt = nowMs;
+                        float[] n = normalize(e.getX(), e.getY(), normA);
+                        if (n != null) send(pt("move", n[0], n[1]));
+                    } else {
+                        pendingMoveX = e.getX();
+                        pendingMoveY = e.getY();
+                        if (!hasPendingMove) {
+                            hasPendingMove = true;
+                            ui.postDelayed(moveSender, 16 - (nowMs - lastMoveSentAt));
+                        }
+                    }
                 }
                 return true;
             }
@@ -1132,8 +1237,10 @@ public class ViewerActivity extends Activity {
                 }
                 if (!control) return true; // chỉ-xem: không tap/vuốt lên máy kia
                 long dur = System.currentTimeMillis() - downAt;
-                float[] a = normalize(downX, downY);
-                float[] b = normalize(e.getX(), e.getY());
+                ui.removeCallbacks(moveSender);
+                hasPendingMove = false;
+                float[] a = normalize(downX, downY, normA);
+                float[] b = normalize(e.getX(), e.getY(), normB);
                 if (a == null || b == null) return true;
                 if (holdMode) {
                     send(pt("up", b[0], b[1]));
@@ -1151,8 +1258,10 @@ public class ViewerActivity extends Activity {
                 ui.removeCallbacks(holdChecker);
                 pinching = false;
                 panning = false;
+                ui.removeCallbacks(moveSender);
+                hasPendingMove = false;
                 if (holdMode) {
-                    float[] b = normalize(e.getX(), e.getY());
+                    float[] b = normalize(e.getX(), e.getY(), normA);
                     if (b != null) send(pt("up", b[0], b[1]));
                     holdMode = false;
                 }
@@ -1290,17 +1399,18 @@ public class ViewerActivity extends Activity {
             send("{\"t\":\"mic\",\"on\":true}");
             ui.post(() -> micBtn.setText("🎤 Tắt micro"));
             micThread = new Thread(() -> {
-                byte[] buf = new byte[3200]; // 100ms PCM16 16kHz mono
+                byte[] msg = new byte[3201]; // 0x04 + 100ms PCM16 16kHz mono
+                msg[0] = 0x04;
                 while (micOn && !stopping) {
                     AudioRecord rec = micRecord;
                     if (rec == null) break;
-                    int n = rec.read(buf, 0, buf.length);
+                    int n = rec.read(msg, 1, 3200);
                     if (n > 0 && control) {
-                        byte[] msg = new byte[n + 1];
-                        msg[0] = 0x04;
-                        System.arraycopy(buf, 0, msg, 1, n);
                         WsClient c = ws;
-                        if (c != null && c.isOpen()) c.sendBinary(msg);
+                        if (c != null && c.isOpen()) {
+                            c.sendBinary(n == 3200 ? msg
+                                    : java.util.Arrays.copyOf(msg, n + 1));
+                        }
                     } else if (n < 0) {
                         break;
                     }
@@ -1565,7 +1675,7 @@ public class ViewerActivity extends Activity {
                 try {
                     byte[] chunk = audioQueue.take();
                     AudioTrack t = audioTrack;
-                    if (t != null) t.write(chunk, 0, chunk.length);
+                    if (t != null) t.write(chunk, 1, chunk.length - 1);
                 } catch (InterruptedException e) {
                     break;
                 } catch (Exception ignored) { }
@@ -1593,11 +1703,10 @@ public class ViewerActivity extends Activity {
 
     private void queueAudio(byte[] data) {
         if (!audioOn || data.length < 2) return;
-        byte[] pcm = new byte[data.length - 1];
-        System.arraycopy(data, 1, pcm, 0, pcm.length);
-        if (!audioQueue.offer(pcm)) {
+        // Giữ nguyên mảng gói, phát từ offset 1: khỏi copy PCM mỗi gói.
+        if (!audioQueue.offer(data)) {
             audioQueue.poll(); // drop oldest, keep latency low
-            audioQueue.offer(pcm);
+            audioQueue.offer(data);
         }
     }
 
@@ -1616,8 +1725,11 @@ public class ViewerActivity extends Activity {
         catch (Exception ignored) { }
         stopAudioPlayback();
         stopMic();
-        if (fileTransfer != null) fileTransfer.cancelAll();
+        if (fileTransfer != null) fileTransfer.shutdown();
         ui.removeCallbacks(holdChecker);
+        ui.removeCallbacks(moveSender);
+        if (decodeThread != null) decodeThread.interrupt();
+        frameQueue.clear();
         if (ws != null) ws.close();
         if (wsThread != null) wsThread.interrupt();
         super.onDestroy();

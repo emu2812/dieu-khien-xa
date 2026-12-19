@@ -57,7 +57,8 @@ final class ClipboardSync implements ClipboardManager.OnPrimaryClipChangedListen
         if (!sender.connected()) return;
         String s = readText();
         if (s == null || s.isEmpty() || s.equals(lastContent)) return;
-        if (s.getBytes(StandardCharsets.UTF_8).length > MAX_BYTES) return;
+        if (s.length() > MAX_BYTES
+                || s.getBytes(StandardCharsets.UTF_8).length > MAX_BYTES) return;
         lastContent = s;
         sender.sendText("{\"t\":\"clip\",\"s\":\"" + Json.esc(s) + "\"}");
     }
@@ -77,7 +78,8 @@ final class ClipboardSync implements ClipboardManager.OnPrimaryClipChangedListen
     /** Nhận clip từ máy kia: đặt vào clipboard máy mình. */
     void receive(String s) {
         if (s == null || s.isEmpty() || s.equals(lastContent)) return;
-        if (s.getBytes(StandardCharsets.UTF_8).length > MAX_BYTES) return;
+        if (s.length() > MAX_BYTES
+                || s.getBytes(StandardCharsets.UTF_8).length > MAX_BYTES) return;
         lastContent = s;
         try {
             if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("dkx", s));

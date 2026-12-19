@@ -423,7 +423,7 @@ const PAGE = `<!DOCTYPE html>
   var lastHover = 0;
   wrap.addEventListener("pointermove", function (e) {
     if (!drag && e.pointerType === "mouse" && connected && roleControl && peerKind === "pc" && img.style.display !== "none") {
-      if (Date.now() - lastHover > 50) {
+      if (Date.now() - lastHover > 33) {
         lastHover = Date.now();
         var hp = posOf(e); if (hp) send({ t: "move", x: hp.x, y: hp.y });
       }
@@ -439,7 +439,7 @@ const PAGE = `<!DOCTYPE html>
       send({ t: "down", x: drag.x0, y: drag.y0 });
       drag.sentDown = true;
     }
-    if (drag.sentDown && Date.now() - drag.lastMove > (drag.mouse ? 30 : 40)) {
+    if (drag.sentDown && Date.now() - drag.lastMove > (drag.mouse ? 16 : 25)) {
       drag.lastMove = Date.now();
       send({ t: "move", x: p.x, y: p.y });
     }
@@ -1135,13 +1135,21 @@ const PAGE = `<!DOCTYPE html>
     var cv = $("screenCanvas");
     if (cv.width !== fw || cv.height !== fh) { cv.width = fw; cv.height = fh; }
     var jpg = buf.subarray(17);
-    var url = URL.createObjectURL(new Blob([jpg], { type: "image/jpeg" }));
-    var im = new Image();
-    im.onload = function () {
-      try { cv.getContext("2d").drawImage(im, x, y); } catch (e) {}
-      URL.revokeObjectURL(url);
-    };
-    im.src = url;
+    var blob = new Blob([jpg], { type: "image/jpeg" });
+    if (window.createImageBitmap) {
+      createImageBitmap(blob).then(function (bm) {
+        try { cv.getContext("2d").drawImage(bm, x, y); } catch (e) {}
+        if (bm.close) bm.close();
+      }).catch(function () {});
+    } else {
+      var url = URL.createObjectURL(blob);
+      var im = new Image();
+      im.onload = function () {
+        try { cv.getContext("2d").drawImage(im, x, y); } catch (e) {}
+        URL.revokeObjectURL(url);
+      };
+      im.src = url;
+    }
     cv.style.display = "block";
     img.style.display = "none";
     $("placeholder").style.display = "none";

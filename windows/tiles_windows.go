@@ -9,9 +9,9 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
-	"hash/fnv"
 	"image"
 	"image/jpeg"
+	"sync"
 	"sync/atomic"
 )
 
@@ -72,6 +72,8 @@ func canFileClipSys() bool { return hostProfile.Load() >= profileFull }
 
 // ---------- khung hình ô lưới ----------
 
+var tileBufPool = sync.Pool{New: func() any { return new(bytes.Buffer) }}
+
 // tileGrid chọn lưới ~4x4 tới 8x6 tùy kích thước khung đã thu nhỏ.
 func tileGrid(w, h int) (cols, rows int) {
 	cols = w / 320
@@ -101,9 +103,9 @@ func tileRect(w, h, cols, rows, index int) image.Rectangle {
 	return image.Rect(x0, y0, x1, y1)
 }
 
-// tileHash băm lấy mẫu điểm ảnh trong một ô để phát hiện thay đổi.
+// tileHash băm lấy mẫu điểm ảnh trong một ô (FNV-1a viết thẳng).
 func tileHash(img *image.RGBA, r image.Rectangle) uint64 {
-	h := fnv.New64a()
+	h := uint64(14695981039346656037)
 	stepX := r.Dx() / 24
 	if stepX < 1 {
 		stepX = 1
@@ -112,15 +114,15 @@ func tileHash(img *image.RGBA, r image.Rectangle) uint64 {
 	if stepY < 1 {
 		stepY = 1
 	}
-	var px [4]byte
 	for y := r.Min.Y; y < r.Max.Y; y += stepY {
 		row := y * img.Stride
 		for x := r.Min.X; x < r.Max.X; x += stepX {
-			copy(px[:], img.Pix[row+x*4:row+x*4+4])
-			h.Write(px[:])
+			i := row + x*4
+			h ^= uint64(img.Pix[i]) | uint64(img.Pix[i+1])<<8 | uint64(img.Pix[i+2])<<16
+			h *= 1099511628211
 		}
 	}
-	return h.Sum64()
+	return h
 }
 
 // tileHashes băm mọi ô của khung đã thu nhỏ.
@@ -139,8 +141,10 @@ func tileHashes(img *image.RGBA, cols, rows int) []uint64 {
 func encodeTile(img *image.RGBA, cols, rows, index, quality int) ([]byte, error) {
 	b := img.Bounds()
 	r := tileRect(b.Dx(), b.Dy(), cols, rows, index)
-	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, img.SubImage(r), &jpeg.Options{Quality: quality}); err != nil {
+	buf := tileBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	defer tileBufPool.Put(buf)
+	if err := jpeg.Encode(buf, img.SubImage(r), &jpeg.Options{Quality: quality}); err != nil {
 		return nil, err
 	}
 	payload := make([]byte, 17+buf.Len())

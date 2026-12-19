@@ -83,6 +83,10 @@ public class MainActivity extends Activity {
     private TextView wolStatus;
     private String lastQrKey = "";
     private String lastChatShown = "\u0000";
+    private String lastHostStatusShown = "\u0000";
+    private String lastBatteryShown = "\u0000";
+    private static final java.util.regex.Pattern INVITE_PATTERN =
+            java.util.regex.Pattern.compile("invite=([0-9]{6}-[A-Za-z0-9]{10})");
     private LinearLayout fixedBox;
     private LinearLayout hostSection, viewerSection;
     private String code, pass;
@@ -698,8 +702,7 @@ public class MainActivity extends Activity {
     static String parseInviteToken(String raw) {
         if (raw == null) return null;
         String s = raw.trim();
-        java.util.regex.Matcher m = java.util.regex.Pattern
-                .compile("invite=([0-9]{6}-[A-Za-z0-9]{10})").matcher(s);
+        java.util.regex.Matcher m = INVITE_PATTERN.matcher(s);
         if (m.find()) return m.group(1);
         if (s.matches("[0-9]{6}-[A-Za-z0-9]{10}")) return s;
         return null;
@@ -732,10 +735,12 @@ public class MainActivity extends Activity {
                 String[] parts = line.split("\t", -1);
                 if (parts.length != 3) continue;
                 boolean online = queryOnline(parts[1], parts[2]);
+                boolean changed;
                 synchronized (onlineMap) {
-                    onlineMap.put(parts[1], online);
+                    Boolean prev = onlineMap.put(parts[1], online);
+                    changed = prev == null || prev != online;
                 }
-                ui.post(this::rebuildAddressBook);
+                if (changed) ui.post(this::rebuildAddressBook);
             }
         }, "dkx-online").start();
     }
@@ -1011,17 +1016,25 @@ public class MainActivity extends Activity {
                 }
             }
             if (batteryBtn != null) {
-                batteryBtn.setText(batteryExempt()
+                String batteryText = batteryExempt()
                         ? "Chạy nền: ĐÃ BỎ QUA TỐI ƯU PIN ✓"
-                        : "Cho phép chạy nền (bỏ qua tối ưu pin)");
+                        : "Cho phép chạy nền (bỏ qua tối ưu pin)";
+                if (!batteryText.equals(lastBatteryShown)) {
+                    lastBatteryShown = batteryText;
+                    batteryBtn.setText(batteryText);
+                }
             }
             hostStatus.setVisibility(HostService.running
                     ? View.VISIBLE : View.GONE);
             if (HostService.running) {
-                hostStatus.setText(HostService.status
+                String hostText = HostService.status
                         + "\n👀 Người đang xem: " + HostService.viewers
                         + (HostService.fileStatus.isEmpty()
-                                ? "" : "\n" + HostService.fileStatus));
+                                ? "" : "\n" + HostService.fileStatus);
+                if (!hostText.equals(lastHostStatusShown)) {
+                    lastHostStatusShown = hostText;
+                    hostStatus.setText(hostText);
+                }
             }
             ui.postDelayed(this, 1000);
         }

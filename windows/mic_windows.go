@@ -115,16 +115,18 @@ func stopMicPlayback() {
 	procWaveOutReset.Call(p.hwo) // đánh dấu mọi buffer là xong
 	p.mu.Unlock()
 	close(p.done)
-	// Chờ reaper dọn buffer rồi mới đóng thiết bị.
-	time.Sleep(120 * time.Millisecond)
-	p.mu.Lock()
-	for _, b := range p.bufs {
-		procWaveOutUnprep.Call(p.hwo, uintptr(unsafe.Pointer(b.hdr)), unsafe.Sizeof(*b.hdr))
-	}
-	p.bufs = nil
-	procWaveOutClose.Call(p.hwo)
-	p.mu.Unlock()
 	fmt.Println("Đã tắt tiếng micro từ máy điều khiển.")
+	// Dọn buffer + đóng thiết bị ở luồng nền, không chặn luồng nhận lệnh.
+	go func() {
+		time.Sleep(120 * time.Millisecond)
+		p.mu.Lock()
+		for _, b := range p.bufs {
+			procWaveOutUnprep.Call(p.hwo, uintptr(unsafe.Pointer(b.hdr)), unsafe.Sizeof(*b.hdr))
+		}
+		p.bufs = nil
+		procWaveOutClose.Call(p.hwo)
+		p.mu.Unlock()
+	}()
 }
 
 // feedMic nhận một đoạn PCM16LE mono 16kHz từ viewer và xếp hàng phát.

@@ -4,6 +4,16 @@ package com.dieukhienxa.app;
 final class Json {
     private Json() { }
 
+    /** Loại tin {"t":"..."}: giao thức luôn đặt t đầu tiên nên đọc thẳng,
+     *  khỏi quét tìm khóa trong toàn bộ chuỗi cho mỗi gói chạm/hình. */
+    static String type(String json) {
+        if (json != null && json.startsWith("{\"t\":\"")) {
+            int end = json.indexOf('"', 6);
+            if (end > 6) return json.substring(6, end);
+        }
+        return str(json, "t");
+    }
+
     static String str(String json, String key) {
         String pat = "\"" + key + "\"";
         int i = json.indexOf(pat);
@@ -66,7 +76,13 @@ final class Json {
     }
 
     static String esc(String s) {
-        StringBuilder sb = new StringBuilder();
+        boolean clean = true;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '"' || c == '\\' || c < 0x20) { clean = false; break; }
+        }
+        if (clean) return s;
+        StringBuilder sb = new StringBuilder(s.length() + 16);
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
             switch (c) {

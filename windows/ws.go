@@ -5,7 +5,6 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
@@ -42,6 +41,7 @@ type wsConn struct {
 	gcm      cipher.AEAD
 	encOn    atomic.Bool
 	encDrops atomic.Int64
+	maskSeed uint64 // PRNG sinh khóa masking, chỉ dùng dưới wmu
 }
 
 // setEncCredentials suy khóa AES-256-GCM: SHA-256("dkx1:"+code+":"+pass).
@@ -100,6 +100,10 @@ func dialWS(host, pathQuery string) (*wsConn, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Tắt Nagle: lệnh chuột/phím nhỏ phải đi ngay, không chờ gom gói.
+	if tc, ok := raw.NetConn().(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
+	}
 	keyBytes := make([]byte, 16)
 	if _, err := rand.Read(keyBytes); err != nil {
 		raw.Close()
@@ -140,51 +144,63 @@ func dialWS(host, pathQuery string) (*wsConn, error) {
 		}
 	}
 	raw.SetDeadline(time.Time{})
-	return &wsConn{conn: raw, r: br}, nil
+	var seed [8]byte
+	_, _ = rand.Read(seed[:])
+	return &wsConn{conn: raw, r: br,
+		maskSeed: binary.LittleEndian.Uint64(seed[:]) | 1}, nil
 }
 
 // writeFrame gửi một frame (client bắt buộc masking theo RFC 6455).
+// Header + dữ liệu đã mask nằm trong một bộ đệm, một lần Write duy
+// nhất: ít syscall và ít bản ghi TLS hơn, nhất là khi gửi nhiều ô lưới.
 func (c *wsConn) writeFrame(opcode int, payload []byte) error {
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
-
-	var mask [4]byte
-	if _, err := rand.Read(mask[:]); err != nil {
-		return err
-	}
-	var hdr bytes.Buffer
-	hdr.WriteByte(0x80 | byte(opcode)) // FIN + opcode
 	n := len(payload)
+	hdrLen := 2 + 4
+	if n > 0xFFFF {
+		hdrLen += 8
+	} else if n >= 126 {
+		hdrLen += 2
+	}
+	buf := make([]byte, hdrLen+n)
+	buf[0] = 0x80 | byte(opcode)
+	i := 1
 	switch {
 	case n < 126:
-		hdr.WriteByte(0x80 | byte(n))
+		buf[i] = 0x80 | byte(n)
+		i++
 	case n <= 0xFFFF:
-		hdr.WriteByte(0x80 | 126)
-		var b [2]byte
-		binary.BigEndian.PutUint16(b[:], uint16(n))
-		hdr.Write(b[:])
+		buf[i] = 0x80 | 126
+		binary.BigEndian.PutUint16(buf[i+1:], uint16(n))
+		i += 3
 	default:
-		hdr.WriteByte(0x80 | 127)
-		var b [8]byte
-		binary.BigEndian.PutUint64(b[:], uint64(n))
-		hdr.Write(b[:])
+		buf[i] = 0x80 | 127
+		binary.BigEndian.PutUint64(buf[i+1:], uint64(n))
+		i += 9
 	}
-	hdr.Write(mask[:])
-
-	masked := make([]byte, n)
-	for i := 0; i < n; i++ {
-		masked[i] = payload[i] ^ mask[i%4]
+	// Khóa masking từ PRNG xorshift gieo bằng crypto/rand lúc kết nối:
+	// đủ khó đoán cho masking, không tốn syscall mỗi frame.
+	c.maskSeed ^= c.maskSeed << 13
+	c.maskSeed ^= c.maskSeed >> 7
+	c.maskSeed ^= c.maskSeed << 17
+	mask := uint32(c.maskSeed)
+	binary.LittleEndian.PutUint32(buf[i:], mask)
+	i += 4
+	dst := buf[i:]
+	// Mask theo khối 8 byte.
+	m64 := uint64(mask) | uint64(mask)<<32
+	j := 0
+	for ; j+8 <= n; j += 8 {
+		binary.LittleEndian.PutUint64(dst[j:],
+			binary.LittleEndian.Uint64(payload[j:])^m64)
+	}
+	for ; j < n; j++ {
+		dst[j] = payload[j] ^ byte(mask>>(8*(j%4)))
 	}
 	c.conn.SetWriteDeadline(time.Now().Add(30 * time.Second))
-	if _, err := c.conn.Write(hdr.Bytes()); err != nil {
-		return err
-	}
-	if n > 0 {
-		if _, err := c.conn.Write(masked); err != nil {
-			return err
-		}
-	}
-	return nil
+	_, err := c.conn.Write(buf)
+	return err
 }
 
 // writeText gửi tin text; khi mã hóa đã bật, bọc thành {"t":"enc","d":base64}.
@@ -212,13 +228,14 @@ func (c *wsConn) writeTextPlain(s string) error {
 // writeBinary gửi tin binary; khi mã hóa đã bật, bọc thành 0xEE+nonce+ciphertext.
 func (c *wsConn) writeBinary(b []byte) error {
 	if c.encOn.Load() && c.gcm != nil {
-		sealed, err := c.seal(b)
-		if err != nil {
+		nonce := make([]byte, c.gcm.NonceSize())
+		if _, err := rand.Read(nonce); err != nil {
 			return err
 		}
-		payload := make([]byte, 1+len(sealed))
-		payload[0] = 0xEE
-		copy(payload[1:], sealed)
+		payload := make([]byte, 0, 1+len(nonce)+len(b)+c.gcm.Overhead())
+		payload = append(payload, 0xEE)
+		payload = append(payload, nonce...)
+		payload = c.gcm.Seal(payload, nonce, b, nil)
 		return c.writeFrame(opBinary, payload)
 	}
 	return c.writeFrame(opBinary, b)
@@ -230,6 +247,9 @@ func (c *wsConn) close() {
 
 // readFrame đọc một frame thô; trả về fin, opcode, payload.
 func (c *wsConn) readFrame() (bool, int, []byte, error) {
+	// Máy chủ trả pong cho ping 20 giây; 75 giây không có gì nghĩa là
+	// kết nối chết lặng (mất mạng không báo), hết hạn để nối lại.
+	c.conn.SetReadDeadline(time.Now().Add(75 * time.Second))
 	var h [2]byte
 	if _, err := io.ReadFull(c.r, h[:]); err != nil {
 		return false, 0, nil, err
@@ -343,11 +363,17 @@ func (c *wsConn) readRawMessage() (wsMessage, error) {
 				return wsMessage{}, errors.New("frame dữ liệu mới khi message cũ chưa xong")
 			}
 			msgOpcode = opcode
+			if buf == nil && !fin {
+				buf = make([]byte, 0, len(payload)*2)
+			}
 			buf = append(buf, payload...)
 			if fin {
 				return wsMessage{opcode: msgOpcode, payload: buf}, nil
 			}
 		case opContinuation:
+			if len(buf)+len(payload) > 64<<20 {
+				return wsMessage{}, errors.New("message quá lớn")
+			}
 			if msgOpcode == -1 {
 				return wsMessage{}, errors.New("frame continuation không có message mở đầu")
 			}
