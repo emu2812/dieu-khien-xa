@@ -343,6 +343,9 @@ func captureDXGILocked(mon monitorRect) (*image.RGBA, bool) {
 		return nil, false
 	}
 	img := dxgiSt.img
+	// Slice staging tạo một lần cho cả khung thay vì mỗi vùng thay đổi.
+	srcAll := unsafe.Slice((*byte)(unsafe.Pointer(mapped.data)),
+		int(mapped.rowPitch)*dxgiSt.h)
 	copyRect := func(r rectWin) {
 		x0, y0 := int(r.left), int(r.top)
 		x1, y1 := int(r.right), int(r.bottom)
@@ -361,8 +364,7 @@ func captureDXGILocked(mon monitorRect) (*image.RGBA, bool) {
 		// Nhìn vùng staging như slice byte rồi sao chép theo hàng,
 		// hoán R/B bằng phép toán 32-bit: nhanh hơn nhiều lần so với
 		// đọc từng byte qua unsafe.Pointer.
-		src := unsafe.Slice((*byte)(unsafe.Pointer(mapped.data)),
-			int(mapped.rowPitch)*dxgiSt.h)
+		src := srcAll
 		for y := y0; y < y1; y++ {
 			srcRow := y*int(mapped.rowPitch) + x0*4
 			dstRow := y*img.Stride + x0*4

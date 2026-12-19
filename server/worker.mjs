@@ -92,6 +92,8 @@ const PAGE = `<!DOCTYPE html>
 <button id="btnFileMain" type="button">Gửi file</button>
 <button id="btnAudioMain" type="button">Bật tiếng</button>
 <button id="btnClipMain" type="button">Đồng bộ clipboard</button>
+<a href="/tai-windows-setup"><button type="button">Cập nhật app máy tính</button></a>
+<a href="/tai-android"><button type="button">Cập nhật app điện thoại</button></a>
 </div>
 <details class="card">
     <summary>Phím</summary>

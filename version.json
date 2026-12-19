@@ -1,11 +1,11 @@
 {
   "android": {
-    "versionCode": 23,
-    "versionName": "11.6",
+    "versionCode": 24,
+    "versionName": "11.7",
     "url": "https://dieu-khien-xa.nguyenhailinh140101.workers.dev/tai-android"
   },
   "windows": {
-    "version": "11.5",
+    "version": "11.6",
     "url": "https://dieu-khien-xa.nguyenhailinh140101.workers.dev/tai-windows"
   }
 }

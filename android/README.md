@@ -3,6 +3,22 @@
 App Android điều khiển từ xa hai chiều điện thoại ↔ máy tính Windows, kiểu UltraViewer.
 Java thuần, không thư viện ngoài, không Gradle. Package `com.dieukhienxa.app`, minSdk 26, targetSdk 34.
 
+## Bản 11.7 (versionCode 24) — kiểm tra kỹ, cực tối ưu
+- Mạng: WebSocket có hạn đọc 45 giây (ping 20 giây luôn có pong),
+  kết nối nửa chết khi đổi Wi-Fi/4G tự phát hiện và nối lại thay vì
+  treo vô hạn.
+- Hình: màn hình tĩnh hẳn vẫn gửi khung đầy đủ định kỳ 30 giây từ
+  bitmap gần nhất, phía xem mất ô lưới tự đồng bộ lại.
+- Pin: màn hình chính xuống nền dừng vòng trạng thái 1 giây, quay
+  lại chạy ngay.
+- Giao diện phân cấp rõ: tiêu đề và hai khối Máy của tôi/Hỗ trợ
+  người khác to đậm, Bảo mật rõ; nút Cập nhật viên thuốc đậm cạnh
+  phiên bản, có bản mới đổi chữ "Có bản mới …" kèm nút tải/cài to.
+  Kiểm tra cập nhật và file tải về có trần kích thước chống dữ liệu lạ.
+- Màn hình điều khiển: nút Toàn màn hình hiện rõ ở hàng trên (ẩn mọi
+  hàng nút/thanh hệ thống, nút thoát nổi góc trên); trạng thái ghi rõ
+  Đang điều khiển: Điện thoại/Máy tính/Trình duyệt web.
+
 ## Bản 11.6 (versionCode 23) — điện thoại ↔ máy tính tốt nhất
 - Điện thoại điều khiển máy tính (trackpad): gia tốc theo vận tốc thật
   (60Hz/120Hz cảm giác như nhau), đi qua mọi điểm lịch sử chạm nên con

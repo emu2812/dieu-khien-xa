@@ -211,7 +211,10 @@ public final class WsClient {
             throw new IOException("Máy chủ từ chối WebSocket: "
                     + headers.split("\r\n")[0]);
         }
-        socket.setSoTimeout(0);
+        // Hạn đọc 45 giây: ping 20 giây luôn có pong trả về, nên im
+        // lặng quá 45 giây là kết nối nửa chết (đổi Wi-Fi/4G, NAT cắt)
+        // — ném timeout để phía gọi tự nối lại thay vì treo vô hạn.
+        socket.setSoTimeout(45_000);
         listener.onOpen();
         startAppPing();
         readLoop();

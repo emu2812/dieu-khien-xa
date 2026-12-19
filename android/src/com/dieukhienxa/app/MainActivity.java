@@ -325,7 +325,7 @@ public class MainActivity extends Activity {
         root.setPadding(dp(24), dp(20), dp(24), dp(32));
         scroll.addView(root);
 
-        TextView title = label("Điều Khiển Xa", 17, true);
+        TextView title = label("Điều Khiển Xa", 22, true);
 
         // ---- Cập nhật ----
         LinearLayout updateRow = new LinearLayout(this);
@@ -337,6 +337,18 @@ public class MainActivity extends Activity {
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         updateRow.addView(versionView, vp);
         updateBtn = button("Cập nhật");
+        // Nút cập nhật là nút quan trọng: viên thuốc nền xám, chữ đậm,
+        // vùng chạm cao, nhìn thấy ngay cạnh tên app + phiên bản.
+        updateBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        updateBtn.setTextSize(15);
+        updateBtn.setPadding(dp(16), dp(10), dp(16), dp(10));
+        updateBtn.setMinHeight(dp(48));
+        updateBtn.setMinimumHeight(dp(48));
+        StateListDrawable updBg = new StateListDrawable();
+        updBg.addState(new int[]{android.R.attr.state_pressed},
+                rounded(Color.rgb(229, 231, 235), 999));
+        updBg.addState(new int[]{}, rounded(FILL, 999));
+        updateBtn.setBackground(updBg);
         updateBtn.setOnClickListener(v -> checkUpdate(false));
         updateRow.addView(updateBtn);
         root.addView(updateRow, lp(0));
@@ -356,7 +368,7 @@ public class MainActivity extends Activity {
         root.addView(viewerSection);
 
         // ---- Host section ----
-        hostSection.addView(muted("Máy của tôi", 13), lp(28));
+        hostSection.addView(label("Máy của tôi", 20, true), lp(28));
 
         TextView codeCap = muted("Mã", 13);
         codeCap.setGravity(Gravity.CENTER);
@@ -407,7 +419,7 @@ public class MainActivity extends Activity {
         LinearLayout fixedSection = new LinearLayout(this);
         fixedSection.setOrientation(LinearLayout.VERTICAL);
         hostSection.addView(fixedSection);
-        fixedSection.addView(muted("Bảo mật", 13), lp(20));
+        fixedSection.addView(label("Bảo mật", 15, true), lp(20));
         fixedSwitch = new Switch(this);
         fixedSwitch.setText("Mã cố định");
         fixedSwitch.setTextSize(16);
@@ -678,7 +690,7 @@ public class MainActivity extends Activity {
         hostMore.addView(hostChatBox);
 
         // ---- Viewer section ----
-        viewerSection.addView(muted("Hỗ trợ người khác", 13), lp(36));
+        viewerSection.addView(label("Hỗ trợ người khác", 20, true), lp(36));
 
         codeInput = input("Mã 6 số hoặc link mời");
         codeInput.setGravity(Gravity.CENTER);
@@ -906,7 +918,12 @@ public class MainActivity extends Activity {
             try (BufferedReader r = new BufferedReader(new InputStreamReader(
                     c.getInputStream(), StandardCharsets.UTF_8))) {
                 String line;
-                while ((line = r.readLine()) != null) sb.append(line);
+                while ((line = r.readLine()) != null) {
+                    sb.append(line);
+                    if (sb.length() > 65536) {
+                        throw new Exception("thông tin phiên bản quá lớn");
+                    }
+                }
             }
             return Json.bool(sb.toString(), "online");
         } catch (Exception e) {
@@ -1142,8 +1159,18 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onPause() {
+        super.onPause();
+        // Xuống nền thì dừng vòng trạng thái 1 giây: không vẽ giao
+        // diện không ai nhìn, đỡ pin. onResume chạy lại ngay.
+        ui.removeCallbacks(statusTicker);
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
+        ui.removeCallbacks(statusTicker);
+        ui.post(statusTicker);
         if (System.currentTimeMillis() - lastOnlineCheckAt > 20_000) {
             checkAddressBookOnline();
         }
@@ -1368,8 +1395,10 @@ public class MainActivity extends Activity {
                             + " (bạn đang dùng " + currentVersionName() + ").");
                     installUpdateBtn.setText("Tải và cài đặt bản mới " + fName);
                     installUpdateBtn.setVisibility(View.VISIBLE);
+                    updateBtn.setText("Có bản mới " + fName);
                 } else {
                     installUpdateBtn.setVisibility(View.GONE);
+                    updateBtn.setText("Cập nhật");
                     if (!silent) {
                         updateStatus.setVisibility(View.VISIBLE);
                         updateStatus.setText("Đang dùng bản mới nhất ("
@@ -1465,8 +1494,11 @@ public class MainActivity extends Activity {
                         byte[] buf = new byte[65536];
                         int n;
                         while ((n = in.read(buf)) > 0) {
-                            out.write(buf, 0, n);
                             done += n;
+                            if (done > 64L * 1024 * 1024) {
+                                throw new Exception("file cập nhật quá lớn");
+                            }
+                            out.write(buf, 0, n);
                             if (total > 0) {
                                 int pct = (int) (done * 100 / total);
                                 if (pct != lastPct) {

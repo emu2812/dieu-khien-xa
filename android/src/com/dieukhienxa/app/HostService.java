@@ -512,6 +512,7 @@ public class HostService extends Service {
             int hash = sampleHashBuffer(buffer, frameW, frameH, rowStride, pixelStride);
             if (hash == lastFrameHash && !needFullFrame
                     && now - lastFullFrameAt < 30_000) {
+                scheduleStaticFullFrame(now);
                 return;
             }
             lastFrameHash = hash;
@@ -548,6 +549,26 @@ public class HostService extends Service {
         } finally {
             if (image != null) image.close();
         }
+    }
+
+    private boolean staticFullScheduled;
+
+    /** Màn hình tĩnh hẳn thì không có ảnh mới để kích hoạt khung đầy
+     *  đủ định kỳ 30 giây: hẹn giờ gửi lại khung đầy đủ từ bitmap đã
+     *  chụp gần nhất, phía xem mất ô lưới vẫn tự đồng bộ lại. */
+    private void scheduleStaticFullFrame(long now) {
+        if (staticFullScheduled || captureHandler == null) return;
+        staticFullScheduled = true;
+        long delay = Math.max(1000, 30_000 - (now - lastFullFrameAt));
+        captureHandler.postDelayed(() -> {
+            staticFullScheduled = false;
+            if (stopping || !peerOn || !peerApproved || blankOn
+                    || ws == null || !ws.isOpen()) return;
+            Bitmap bmp = scaledBitmap != null ? scaledBitmap : captureBitmap;
+            if (bmp == null || bmp.isRecycled()) return;
+            needFullFrame = true;
+            sendFrameGrid(bmp, System.currentTimeMillis());
+        }, delay);
     }
 
     /** Băm mẫu 32x32 điểm thẳng từ bộ đệm RGBA, không cần bitmap. */

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	urlpkg "net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,7 +23,7 @@ import (
 
 // appVersion là phiên bản của bản Windows này; tăng mỗi lần phát hành và
 // đồng bộ với version.json trong kho mã (máy chủ đọc file đó trả /api/version).
-const appVersion = "11.5"
+const appVersion = "11.6"
 
 const versionURL = "https://dieu-khien-xa.nguyenhailinh140101.workers.dev/api/version"
 
@@ -32,6 +33,18 @@ var runningHidden atomic.Bool
 
 // updateInProgress chặn gõ capnhat hai lần cùng lúc.
 var updateInProgress atomic.Bool
+
+// latestKnownVersion: bản mới nhất máy chủ báo (rỗng = chưa kiểm tra),
+// để nút Cập nhật trên cửa sổ hiện rõ có bản mới.
+var latestKnownVersion atomic.Value // string
+
+func setUpdateStatus(msg string) {
+	fmt.Println(msg)
+	if h := guiStatus.Load(); h != 0 {
+		setText(h, msg)
+		lastGuiText = ""
+	}
+}
 
 type versionInfo struct {
 	Windows struct {
@@ -112,8 +125,9 @@ func checkUpdateQuiet() {
 	if err != nil {
 		return
 	}
+	latestKnownVersion.Store(latest)
 	if compareVersions(latest, appVersion) > 0 {
-		fmt.Printf("Có bản mới %s (bản đang chạy %s), gõ capnhat để cập nhật.\n", latest, appVersion)
+		fmt.Printf("Có bản mới %s (bản đang chạy %s), bấm Cập nhật để nâng cấp.\n", latest, appVersion)
 	}
 }
 
@@ -147,6 +161,12 @@ func (p *progressWriter) Write(b []byte) (int, error) {
 func downloadNewExe(url, tmpPath string) error {
 	if !strings.HasPrefix(url, "https://") {
 		return fmt.Errorf("link tải bản mới không phải https: %q", url)
+	}
+	if u, err := urlpkg.Parse(url); err != nil ||
+		!(strings.HasSuffix(u.Hostname(), ".workers.dev") ||
+			u.Hostname() == "raw.githubusercontent.com" ||
+			u.Hostname() == "github.com") {
+		return fmt.Errorf("link tải bản mới không thuộc máy chủ tin cậy: %q", url)
 	}
 	client := &http.Client{Timeout: 5 * time.Minute}
 	resp, err := client.Get(url)
@@ -186,17 +206,25 @@ func downloadNewExe(url, tmpPath string) error {
 		os.Remove(tmpPath)
 		return fmt.Errorf("file bản mới quá nhỏ (%d byte, cần hơn 1MB), có thể tải hỏng, đã hủy cập nhật", info.Size())
 	}
-	head := make([]byte, 2)
+	head := make([]byte, 1024)
 	hf, err := os.Open(tmpPath)
 	if err != nil {
 		os.Remove(tmpPath)
 		return fmt.Errorf("không mở lại được file bản mới để kiểm tra: %w", err)
 	}
-	_, readErr := io.ReadFull(hf, head)
+	nHead, readErr := io.ReadFull(hf, head)
 	hf.Close()
-	if readErr != nil || head[0] != 'M' || head[1] != 'Z' {
+	// Kiểm tra MZ + chữ ký PE tại offset trong header DOS.
+	peOK := false
+	if nHead >= 0x40 && head[0] == 'M' && head[1] == 'Z' {
+		peOff := int(head[0x3C]) | int(head[0x3D])<<8 | int(head[0x3E])<<16 | int(head[0x3F])<<24
+		if peOff > 0 && peOff+4 <= nHead && string(head[peOff:peOff+4]) == "PE\x00\x00" {
+			peOK = true
+		}
+	}
+	if readErr != nil && nHead < 0x40 || !peOK {
 		os.Remove(tmpPath)
-		return fmt.Errorf("file bản mới không phải chương trình Windows (thiếu chữ ký MZ), đã hủy cập nhật")
+		return fmt.Errorf("file bản mới không phải chương trình Windows (thiếu chữ ký MZ/PE), đã hủy cập nhật")
 	}
 	return nil
 }
@@ -266,14 +294,14 @@ func runUpdate() {
 	}
 	defer updateInProgress.Store(false)
 
-	fmt.Printf("Đang kiểm tra bản mới (bản đang chạy %s)...\n", appVersion)
+	setUpdateStatus("Đang kiểm tra bản mới (bản đang chạy "+appVersion+")...")
 	latest, url, err := fetchLatestVersion()
 	if err != nil {
-		fmt.Println("Kiểm tra cập nhật thất bại:", err)
+		setUpdateStatus("Kiểm tra cập nhật thất bại: "+err.Error())
 		return
 	}
 	if compareVersions(latest, appVersion) <= 0 {
-		fmt.Printf("Đã là bản mới nhất (%s), không cần cập nhật.\n", appVersion)
+		setUpdateStatus("Đã là bản mới nhất ("+appVersion+")")
 		return
 	}
 	if url == "" {
@@ -289,18 +317,19 @@ func runUpdate() {
 		exePath = resolved
 	}
 	tmpPath := exePath + ".capnhat.tmp"
-	fmt.Printf("Có bản mới %s. Đang tải về...\n", latest)
+	latestKnownVersion.Store(latest)
+	setUpdateStatus("Có bản mới "+latest+". Đang tải về...")
 	if err := downloadNewExe(url, tmpPath); err != nil {
-		fmt.Println("Cập nhật thất bại:", err)
+		setUpdateStatus("Cập nhật thất bại: " + err.Error())
 		fmt.Println("Bản cũ vẫn chạy bình thường, không bị ảnh hưởng.")
 		return
 	}
 	if err := launchUpdaterBat(exePath, tmpPath); err != nil {
 		os.Remove(tmpPath)
-		fmt.Println("Cập nhật thất bại:", err)
+		setUpdateStatus("Cập nhật thất bại: " + err.Error())
 		fmt.Println("Bản cũ vẫn chạy bình thường, không bị ảnh hưởng.")
 		return
 	}
-	fmt.Printf("Đã tải xong bản %s. Chương trình sẽ tự khởi động lại bằng bản mới...\n", latest)
+	setUpdateStatus("Đã tải xong bản "+latest+". Đang khởi động lại...")
 	os.Exit(0)
 }

@@ -193,6 +193,9 @@ public class ViewerActivity extends Activity {
     private long lastMoveEventAt;
     private boolean directDragging;
     private LinearLayout keyboardBox;
+    private LinearLayout topRowRef, essentialRowRef;
+    private Button exitFsBtn;
+    private boolean fullscreenOn;
     private Button essentialBtn1, essentialBtn2, essentialBtn3;
     private int twoFingerMode; // 0 chưa rõ, 1 chụm thu phóng, 2 cuộn hai ngón
     private float twoStartDist, twoStartCx, twoStartCy;
@@ -396,6 +399,11 @@ public class ViewerActivity extends Activity {
                 : "Đang kết nối mã " + code + "…");
         topRow.addView(statusView, new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        Button fsBtn = smallBtn("Toàn màn hình", btn -> setFullscreen(true));
+        fsBtn.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
+        topRow.addView(fsBtn);
         Button moreBtn = smallBtn("Thêm", btn -> {
             boolean show = moreBox.getVisibility() != View.VISIBLE;
             moreBox.setVisibility(show ? View.VISIBLE : View.GONE);
@@ -406,6 +414,7 @@ public class ViewerActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT));
         topRow.addView(moreBtn);
+        topRowRef = topRow;
         topRow.setPadding(dp(8), dp(2), dp(8), dp(6));
 
         // Vai trò (điều khiển/chỉ xem) gộp vào dòng trạng thái ở trên,
@@ -432,6 +441,18 @@ public class ViewerActivity extends Activity {
         frame.addView(cursorView, new FrameLayout.LayoutParams(dp(18), dp(18)));
         screen.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, orr, ob) ->
                 updateCursorView());
+        exitFsBtn = smallBtn("Thoát toàn màn hình", btn -> setFullscreen(false));
+        exitFsBtn.setVisibility(View.GONE);
+        GradientDrawable exitBg = new GradientDrawable();
+        exitBg.setColor(Color.argb(180, 0, 0, 0));
+        exitBg.setCornerRadius(dp(999));
+        exitFsBtn.setBackground(exitBg);
+        exitFsBtn.setPadding(dp(14), dp(10), dp(14), dp(10));
+        FrameLayout.LayoutParams exitP = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END);
+        exitP.setMargins(0, dp(8), dp(8), 0);
+        frame.addView(exitFsBtn, exitP);
         root.addView(frame);
         screen.setOnTouchListener(this::onScreenTouch);
 
@@ -454,6 +475,7 @@ public class ViewerActivity extends Activity {
         audioBtn = ctrlBtn("Bật tiếng", v -> toggleAudio());
         essentialRow.addView(audioBtn);
         essentialRow.addView(smallBtn("Ngắt", btn -> finish()));
+        essentialRowRef = essentialRow;
         root.addView(essentialRow);
 
         // Hàng gõ chữ là nút quan trọng khi điều khiển máy tính:
@@ -772,7 +794,8 @@ public class ViewerActivity extends Activity {
                 if (currentScreen >= remoteScreens) currentScreen = 0;
                 ui.post(this::updateScreenBtn);
                 setStatus((control ? "Đang điều khiển: " : "Đang chỉ xem: ")
-                        + (name == null ? "máy kia" : name)
+                        + peerKindLabel()
+                        + (name == null ? "" : " · " + name)
                         + " (" + remoteW + "×" + remoteH + ")"
                         + (viewersCount > 0
                                 ? " — " + viewersCount + " người xem" : "")
@@ -1118,6 +1141,34 @@ public class ViewerActivity extends Activity {
         postFrameToUi();
     }
 
+    private String peerKindLabel() {
+        if ("pc".equals(peerKind)) return "Máy tính";
+        if ("phone".equals(peerKind)) return "Điện thoại";
+        if ("web".equals(peerKind)) return "Trình duyệt web";
+        return "Thiết bị";
+    }
+
+    /** Toàn màn hình: ẩn hàng trạng thái/nút/gõ chữ + thanh hệ thống,
+     *  chỉ còn màn hình máy kia và nút thoát nổi góc trên. */
+    private void setFullscreen(boolean on) {
+        fullscreenOn = on;
+        if (topRowRef != null) topRowRef.setVisibility(on ? View.GONE : View.VISIBLE);
+        if (essentialRowRef != null) {
+            essentialRowRef.setVisibility(on ? View.GONE : View.VISIBLE);
+        }
+        if (keyboardBox != null && on) keyboardBox.setVisibility(View.GONE);
+        if (exitFsBtn != null) exitFsBtn.setVisibility(on ? View.VISIBLE : View.GONE);
+        View decor = getWindow().getDecorView();
+        if (on) {
+            decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+        } else {
+            decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+            applyPeerKindUi();
+        }
+    }
+
     private void setStatus(String s) {
         if (s.equals(lastStatusText)) return;
         lastStatusText = s;
@@ -1283,7 +1334,7 @@ public class ViewerActivity extends Activity {
             essentialBtn3.setText(pc ? "Cuộn ↓" : "Gần đây");
         }
         if (keyboardBox != null) {
-            keyboardBox.setVisibility(pc ? View.VISIBLE : View.GONE);
+            keyboardBox.setVisibility(pc && !fullscreenOn ? View.VISIBLE : View.GONE);
         }
         updateCursorView();
     }

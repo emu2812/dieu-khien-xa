@@ -297,3 +297,18 @@ thì tự lùi về console.
 - Cửa sổ chính hiện rõ mục Bảo mật: công tắc Mã cố định, ô Mật khẩu cố định, nút Đổi mật khẩu, trạng thái đã lưu/chưa lưu; tắt mở giữ nguyên khi đã lưu.
 - Hồ sơ quyền Chỉ xem / Hỗ trợ / Toàn quyền hiện ngay cửa sổ chính, đổi là lưu và áp dụng ngay.
 - Tắt mã cố định vẫn giữ cài đặt hỏi chấp nhận và hồ sơ quyền.
+
+## Bản 11.6
+
+- Mật khẩu cố định mã hóa bằng DPAPI của Windows trong file cấu hình,
+  đọc file không thấy mật khẩu; file cũ dạng chữ thường vẫn đọc được
+  và tự chuyển sang mã hóa ở lần lưu sau.
+- Cửa sổ chính phân cấp rõ: mã/mật khẩu lớn nhất, ngay dưới là Sao
+  chép link, Chạy nền, Cập nhật, Dừng; Bảo mật và Điều khiển máy
+  khác ở dưới. Tiêu đề hiện số phiên bản.
+- Nút Cập nhật tự đổi thành "Cập nhật bản X" khi có bản mới; tiến
+  trình cập nhật hiện ngay trên cửa sổ thay vì chỉ ở console ẩn.
+- Enter trong ô mã/mật khẩu máy kia là kết nối luôn; Enter trong ô
+  mật khẩu cố định là đổi mật khẩu. Ô nhập giới hạn đúng độ dài.
+- Cập nhật chỉ tải từ máy chủ tin cậy và kiểm tra chữ ký MZ/PE.
+- Phím tổ hợp tổng quát: ctrl+shift+t, shift+tab, win+d, ctrl+1...

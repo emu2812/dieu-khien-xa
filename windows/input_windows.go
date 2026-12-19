@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf16"
+	"unicode/utf8"
 	"unsafe"
 )
 
@@ -270,14 +271,61 @@ func doKey(k string) {
 		pressVK(0x5B)
 		return
 	}
-	lower := strings.ToLower(k)
-	if strings.HasPrefix(lower, "ctrl+") && len(lower) == 6 {
-		comboVK(0x11, uint16(strings.ToUpper(lower[5:])[0]))
-		return
-	}
-	if strings.HasPrefix(lower, "alt+") && len(lower) == 5 {
-		comboVK(0x12, uint16(strings.ToUpper(lower[4:])[0]))
-		return
+	// Tổ hợp tổng quát: ctrl/alt/shift/win + phím (chữ, số, F1-F12, phím đặc biệt),
+	// ví dụ ctrl+shift+t, shift+tab, win+d, ctrl+1.
+	if strings.Contains(k, "+") {
+		parts := strings.Split(strings.ToLower(k), "+")
+		var mods []uint16
+		ok := true
+		for _, part := range parts[:len(parts)-1] {
+			switch part {
+			case "ctrl":
+				mods = append(mods, 0x11)
+			case "alt":
+				mods = append(mods, 0x12)
+			case "shift":
+				mods = append(mods, 0x10)
+			case "win":
+				mods = append(mods, 0x5B)
+			default:
+				ok = false
+			}
+		}
+		last := parts[len(parts)-1]
+		var vk uint16
+		if len(last) == 1 && ((last[0] >= 'a' && last[0] <= 'z') || (last[0] >= '0' && last[0] <= '9')) {
+			vk = uint16(strings.ToUpper(last)[0])
+		} else {
+			for name, code := range vkMap {
+				if strings.EqualFold(name, last) {
+					vk = code
+				}
+			}
+		}
+		if ok && vk != 0 && len(mods) > 0 {
+			var evs []inputEvent
+			for _, m := range mods {
+				var ext uint32
+				if extendedVK[m] {
+					ext = keyExtended
+				}
+				evs = append(evs, keyEv(m, 0, ext))
+			}
+			var ext uint32
+			if extendedVK[vk] {
+				ext = keyExtended
+			}
+			evs = append(evs, keyEv(vk, 0, ext), keyEv(vk, 0, ext|keyUpFlag))
+			for i := len(mods) - 1; i >= 0; i-- {
+				var e uint32
+				if extendedVK[mods[i]] {
+					e = keyExtended
+				}
+				evs = append(evs, keyEv(mods[i], 0, e|keyUpFlag))
+			}
+			sendBatch(evs)
+			return
+		}
 	}
 	if vk, ok := vkMap[k]; ok {
 		pressVK(vk)
@@ -289,6 +337,9 @@ func doKey(k string) {
 func doText(s string) {
 	if len(s) > 100*1024 {
 		s = s[:100*1024]
+		for len(s) > 0 && !utf8.ValidString(s) {
+			s = s[:len(s)-1] // không cắt giữa ký tự UTF-8
+		}
 	}
 	evs := make([]inputEvent, 0, 256)
 	flush := func() {

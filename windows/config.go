@@ -88,7 +88,7 @@ func loadFixedConfig() (*fixedConfig, error) {
 			case "code":
 				cfg.code = strings.TrimSpace(value)
 			case "pass":
-				cfg.pass = strings.TrimSpace(value)
+				cfg.pass = unprotectPass(strings.TrimSpace(value))
 			case "hoi":
 				v := strings.TrimSpace(value)
 				cfg.ask = v == "1" || strings.EqualFold(v, "true")
@@ -153,7 +153,7 @@ func saveFixedConfig(code, pass string) (string, error) {
 	}
 	content := "; Dieu Khien Xa - ma co dinh\r\n" +
 		"code=" + code + "\r\n" +
-		"pass=" + pass + "\r\n" +
+		"pass=" + protectPass(pass) + "\r\n" +
 		"hoi=" + hoi + "\r\n" +
 		"quyen=" + profileKey(hostProfile.Load()) + "\r\n"
 	return writeConfigContent(content)
