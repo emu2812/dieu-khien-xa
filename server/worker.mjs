@@ -38,8 +38,9 @@ const PAGE = `<!DOCTYPE html>
     user-select:none; -webkit-user-select:none; position:relative; }
   #screen { width:100%; height:auto; max-height:calc(100vh - 150px); object-fit:contain; display:none; pointer-events:none; }
   #placeholder { color:#64748b; text-align:center; padding:20px 14px; font-size:14px; line-height:1.5; }
-  #peerInfo { font-size:13px; color:#94a3b8; margin-top:8px; min-height:17px; }
-  #roleInfo { font-size:15px; font-weight:600; margin-top:6px; min-height:20px; }
+  #peerInfo { font-size:13px; color:#94a3b8; margin-top:8px; }
+  #peerInfo:empty, #roleInfo:empty { display:none; }
+  #roleInfo { font-size:15px; font-weight:600; margin-top:6px; }
   #roleInfo.control { color:#22c55e; } #roleInfo.viewonly { color:#eab308; }
   .btns { display:flex; gap:6px; flex-wrap:wrap; margin-top:6px; }
   .btns button { flex:1 1 auto; }
@@ -86,7 +87,7 @@ const PAGE = `<!DOCTYPE html>
   </div>
 
   <details class="card">
-    <summary>Thêm</summary>
+    <summary>Phím</summary>
     <div class="btns">
       <button data-btn="back">◀ Quay lại</button>
       <button data-btn="home">⌂ Màn hình chính</button>
@@ -107,7 +108,7 @@ const PAGE = `<!DOCTYPE html>
   </details>
 
   <details class="card">
-    <summary>Truyền file và âm thanh</summary>
+    <summary>File &amp; tiếng</summary>
     <div class="btns">
       <button id="btnPickFile">📁 Chọn file gửi sang máy kia</button>
       <button id="btnBrowse">🗂 Duyệt file máy kia</button>
@@ -122,7 +123,7 @@ const PAGE = `<!DOCTYPE html>
   </details>
 
   <details class="card">
-    <summary>Danh bạ thiết bị</summary>
+    <summary>Danh bạ</summary>
     <div class="btns" id="deviceList"></div>
     <div class="row" style="margin-top:10px">
       <div style="flex:1 1 180px"><label for="devName">Tên máy để lưu</label>
@@ -133,7 +134,7 @@ const PAGE = `<!DOCTYPE html>
   </details>
 
   <details class="card">
-    <summary>Điều khiển nâng cao</summary>
+    <summary>Nâng cao</summary>
     <div class="btns">
       <button id="btnFullscreen">⛶ Toàn màn hình</button>
       <button id="btnShot">📷 Chụp màn hình máy kia</button>
@@ -167,7 +168,7 @@ const PAGE = `<!DOCTYPE html>
   </details>
 
   <details class="card" id="hostCard">
-    <summary>Chia sẻ màn hình máy này (macOS / Linux / Windows, không cần cài app)</summary>
+    <summary>Chia sẻ màn hình máy này</summary>
     <div class="hint">Máy macOS, Linux hoặc Windows mở trang này bằng Chrome/Edge, bấm nút dưới, chọn màn hình/cửa sổ muốn chia sẻ. Trang sẽ hiện mã 6 số và mật khẩu; phía kia nhập mã ở trên (hoặc mở link mời) để xem màn hình, gửi file, nhắn tin và chỉ điểm bằng con trỏ. Trình duyệt không cho điều khiển chuột/phím thật của máy này, nên đây là chế độ xem và hướng dẫn; muốn điều khiển thật trên Windows/Android thì dùng app tải ở dưới. iPhone/iPad: Safari không cho chia sẻ màn hình qua web, chỉ xem và điều khiển máy khác được.</div>
     <div class="row" style="margin-top:10px">
       <button id="btnHostStart" class="primary">🖥 Chia sẻ màn hình máy này</button>
@@ -194,7 +195,7 @@ const PAGE = `<!DOCTYPE html>
   </details>
 
   <details class="card">
-    <summary>Tải app cho máy cần điều khiển</summary>
+    <summary>Tải app</summary>
     <div class="dl">
       <a href="/tai-android">Tải app Android (APK)</a>
       <a href="/tai-windows">Tải app Windows (EXE)</a>
