@@ -1031,7 +1031,7 @@ public class ViewerActivity extends Activity {
         // 10.1: vai trò hiện ngay trên dòng trạng thái duy nhất.
         setStatus(control
                 ? "Đang điều khiển · " + viewersCount + " người xem"
-                ": "Chỉ xem · " + viewersCount
+                : "Chỉ xem · " + viewersCount
                         + " người xem (chat vẫn gửi được)");
         for (Button b : controlBtns) b.setEnabled(control);
         if (textInput != null) textInput.setEnabled(control);
