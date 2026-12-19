@@ -12,18 +12,18 @@ const PAGE = `<!DOCTYPE html>
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-         background:#000; color:#f5f5f5; }
+         background:#f5f5f7; color:#111; }
   header { padding:10px 12px 4px; text-align:left; }
   h1 { margin:0; font-size:17px; font-weight:700; }
   .sub { color:#22c55e; font-size:12px; margin-top:2px; }
   main { max-width:none; margin:0; padding:4px 6px 12px; }
-  .card { background:#111; border:1px solid #262626; border-radius:12px; padding:10px; margin-bottom:8px; }
+  .card { background:#fff; border:1px solid #e5e5e5; box-shadow:0 1px 3px rgba(0,0,0,.06); border-radius:12px; padding:10px; margin-bottom:8px; }
   .row { display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end; }
-  label { display:block; font-size:11px; color:#94a3b8; margin-bottom:2px; }
-  input[type=text], input[type=tel] { background:#0f172a; color:#f1f5f9; border:1px solid #475569;
+  label { display:block; font-size:11px; color:#737373; margin-bottom:2px; }
+  input[type=text], input[type=tel] { background:#fff; color:#111; border:1px solid #d4d4d4;
     border-radius:8px; padding:7px; font-size:18px; letter-spacing:3px; text-align:center; width:130px; }
   input#txt { width:100%; font-size:16px; letter-spacing:0; text-align:left; }
-  button { background:#334155; color:#f1f5f9; border:1px solid #475569; border-radius:10px;
+  button { background:#f5f5f5; color:#111; border:1px solid #d4d4d4; border-radius:10px;
     padding:7px 10px; font-size:14px; cursor:pointer; min-height:36px; }
   button:active { background:#475569; }
   button.primary { background:#2563eb; border-color:#2563eb; font-weight:600; padding:8px 18px; }
@@ -48,7 +48,7 @@ const PAGE = `<!DOCTYPE html>
   .dl { display:flex; gap:10px; flex-wrap:wrap; }
   .dl a { flex:1 1 200px; text-align:center; background:#0f766e; color:#fff; text-decoration:none;
     border-radius:10px; padding:13px; font-weight:600; font-size:15px; }
-  .hint { color:#94a3b8; font-size:13px; line-height:1.55; }
+  .hint { color:#737373; font-size:13px; line-height:1.55; }
   h2 { font-size:14px; margin:0 0 6px; }
   details.card > summary { cursor:pointer; font-size:14px; font-weight:600; list-style:none; }
   details.card > summary::-webkit-details-marker { display:none; }
