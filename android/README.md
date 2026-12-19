@@ -3,6 +3,21 @@
 App Android điều khiển từ xa hai chiều điện thoại ↔ máy tính Windows, kiểu UltraViewer.
 Java thuần, không thư viện ngoài, không Gradle. Package `com.dieukhienxa.app`, minSdk 26, targetSdk 34.
 
+## Bản 11.6 (versionCode 23) — điện thoại ↔ máy tính tốt nhất
+- Điện thoại điều khiển máy tính (trackpad): gia tốc theo vận tốc thật
+  (60Hz/120Hz cảm giác như nhau), đi qua mọi điểm lịch sử chạm nên con
+  trỏ không mất quãng/giật; chạm đúp rồi kéo = kéo thả như trackpad
+  laptop; giữ-kéo rút còn 300ms; cuộn hai ngón mịn hơn.
+- Hàng gõ chữ tiếng Việt hiện sẵn khi máy kia là máy tính (không giấu
+  trong Thêm), Enter trên bàn phím là gửi, kèm Ctrl+C/V/A, Tab, Esc,
+  mũi tên. Ba nút chính đổi theo loại máy: máy tính là Chuột phải/
+  Cuộn lên/Cuộn xuống, điện thoại là Quay lại/Trang chủ/Gần đây.
+- Máy tính điều khiển điện thoại: vuốt gửi trực tiếp theo ngón tay
+  (down/move/up từng điểm, giữ nét cong/quán tính) thay đường thẳng
+  swipe lúc thả; chạm lấy điểm đặt ngón; kéo ra viền vẫn giữ mép.
+  Điện thoại bị điều khiển: thêm cuộn ngang, chuột giữa (giữ lâu),
+  phím Delete xóa xuôi, chèn chữ xong con trỏ đứng ngay sau chữ.
+
 ## Bản 11.5 (versionCode 22) — bảo mật hiện rõ
 - Khối Máy của tôi hiện rõ mục Bảo mật: công tắc Mã cố định, ô mã cố định,
   ô đặt mật khẩu cố định, nút Lưu mã và mật khẩu, nút Đổi mật khẩu.

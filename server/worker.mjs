@@ -75,7 +75,8 @@ const PAGE = `<!DOCTYPE html>
       <button id="btnConnect" class="primary">Kết nối</button>
       <button id="btnDisconnect" class="danger" disabled>Ngắt</button>
     </div>
-    <div id="status"><span class="dot" id="dot"></span><span id="statusText">Chưa kết nối</span></div>
+    <div id="peerBadge" style="display:none;font-weight:700;font-size:16px;margin:6px 0"></div>
+<div id="status"><span class="dot" id="dot"></span><span id="statusText">Chưa kết nối</span></div>
     <div id="peerInfo"></div>
     <div id="roleInfo"></div>
   </div>
@@ -86,7 +87,13 @@ const PAGE = `<!DOCTYPE html>
     <canvas id="screenCanvas" style="width:100%;height:auto;max-height:calc(100vh - 150px);object-fit:contain;display:none;pointer-events:none"></canvas>
   </div>
 
-  <details class="card">
+  <div class="row" style="margin:10px 0">
+<button id="btnFsMain" type="button">Toàn màn hình</button>
+<button id="btnFileMain" type="button">Gửi file</button>
+<button id="btnAudioMain" type="button">Bật tiếng</button>
+<button id="btnClipMain" type="button">Đồng bộ clipboard</button>
+</div>
+<details class="card">
     <summary>Phím</summary>
     <div class="btns">
       <button data-btn="back">◀ Quay lại</button>
@@ -342,6 +349,9 @@ const PAGE = `<!DOCTYPE html>
           + (m.w && m.h ? " · " + m.w + "×" + m.h : "");
         $("peerInfo").textContent = peerName;
         peerKind = m.kind || "";
+      const pb=document.getElementById("peerBadge");
+      pb.style.display="block";
+      pb.textContent = peerKind==="pc" ? "Đang điều khiển: Máy tính" : peerKind==="phone" ? "Đang điều khiển: Điện thoại" : peerKind==="web" ? "Đang điều khiển: Trình duyệt web" : "Đang điều khiển: Thiết bị";;
         peerScreens = m.screens || 1;
         if (m.enc && window.__dkxEnableEnc) window.__dkxEnableEnc();
         $("btnScreen").style.display = peerScreens > 1 ? "" : "none";
@@ -1183,6 +1193,10 @@ const PAGE = `<!DOCTYPE html>
     $("versionInfo").textContent = "Phiên bản mới nhất (đồng bộ tự động): Android " + v.android.versionName + " · Windows " + v.windows.version + ". Trong mỗi app đều có nút/lệnh cập nhật lên bản này.";
   }).catch(function(){ $("versionInfo").textContent = ""; });
 })();
+document.getElementById("btnFsMain").onclick=()=>document.getElementById("btnFullscreen").click();
+document.getElementById("btnFileMain").onclick=()=>document.getElementById("btnPickFile").click();
+document.getElementById("btnAudioMain").onclick=()=>document.getElementById("btnAudio").click();
+document.getElementById("btnClipMain").onclick=()=>document.getElementById("btnClip").click();
 </script>
 <script>
 (function () {

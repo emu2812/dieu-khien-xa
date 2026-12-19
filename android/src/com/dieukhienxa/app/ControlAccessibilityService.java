@@ -301,6 +301,17 @@ public class ControlAccessibilityService extends AccessibilityService {
             Bundle args = new Bundle();
             args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, next);
             if (node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                // Đặt con trỏ ngay sau chữ vừa chèn (SET_TEXT hay đưa
+                // con trỏ về đầu, gõ tiếp là chữ nhảy lên trước).
+                int caret = (selStart >= 0 && selStart <= existing.length()
+                        && !(hint != null && existing.contentEquals(hint)))
+                        ? selStart + s.length() : next.length();
+                Bundle sel = new Bundle();
+                sel.putInt(AccessibilityNodeInfo
+                        .ACTION_ARGUMENT_SELECTION_START_INT, caret);
+                sel.putInt(AccessibilityNodeInfo
+                        .ACTION_ARGUMENT_SELECTION_END_INT, caret);
+                node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, sel);
                 node.recycle();
                 return;
             }
@@ -368,6 +379,52 @@ public class ControlAccessibilityService extends AccessibilityService {
                     node.recycle();
                 }
                 if (!done) insertText("\n");
+                break;
+            }
+            case "Delete": {
+                // Xóa xuôi một ký tự hiển thị sau con trỏ.
+                AccessibilityNodeInfo node = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                if (node != null && node.isEditable()) {
+                    CharSequence cur = node.getText();
+                    String existing = cur == null ? "" : cur.toString();
+                    int selStart = node.getTextSelectionStart();
+                    int selEnd = node.getTextSelectionEnd();
+                    String next = null;
+                    int caret = -1;
+                    if (selStart >= 0 && selEnd > selStart
+                            && selEnd <= existing.length()) {
+                        next = existing.substring(0, selStart)
+                                + existing.substring(selEnd);
+                        caret = selStart;
+                    } else if (selStart >= 0 && selStart < existing.length()) {
+                        java.text.BreakIterator it = java.text.BreakIterator
+                                .getCharacterInstance();
+                        it.setText(existing);
+                        int to = it.following(selStart);
+                        if (to == java.text.BreakIterator.DONE) {
+                            to = existing.length();
+                        }
+                        next = existing.substring(0, selStart)
+                                + existing.substring(to);
+                        caret = selStart;
+                    }
+                    if (next != null) {
+                        Bundle args = new Bundle();
+                        args.putCharSequence(AccessibilityNodeInfo
+                                .ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, next);
+                        if (node.performAction(
+                                AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                            Bundle sel = new Bundle();
+                            sel.putInt(AccessibilityNodeInfo
+                                    .ACTION_ARGUMENT_SELECTION_START_INT, caret);
+                            sel.putInt(AccessibilityNodeInfo
+                                    .ACTION_ARGUMENT_SELECTION_END_INT, caret);
+                            node.performAction(
+                                    AccessibilityNodeInfo.ACTION_SET_SELECTION, sel);
+                        }
+                    }
+                    node.recycle();
+                }
                 break;
             }
             case "Escape":

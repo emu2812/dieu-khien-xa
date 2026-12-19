@@ -1377,6 +1377,14 @@ public class HostService extends Service {
                     case "scrolldown":
                         svc.swipe(screenW / 2f, screenH * 0.7f,
                                 screenW / 2f, screenH * 0.35f, 250); break;
+                    case "scrollleft":
+                        svc.swipe(screenW * 0.3f, screenH / 2f,
+                                screenW * 0.7f, screenH / 2f, 250); break;
+                    case "scrollright":
+                        svc.swipe(screenW * 0.7f, screenH / 2f,
+                                screenW * 0.3f, screenH / 2f, 250); break;
+                    case "middle":
+                        svc.longTap(screenW / 2f, screenH / 2f); break;
                     default: break;
                 }
                 break;
