@@ -1030,8 +1030,8 @@ public class ViewerActivity extends Activity {
     private void applyRoleUi() {
         // 10.1: vai trò hiện ngay trên dòng trạng thái duy nhất.
         setStatus(control
-                ? Đang điều khiển · " + viewersCount + " người xem"
-                : Chỉ xem · " + viewersCount
+                ? "Đang điều khiển · " + viewersCount + " người xem"
+                ": "Chỉ xem · " + viewersCount
                         + " người xem (chat vẫn gửi được)");
         for (Button b : controlBtns) b.setEnabled(control);
         if (textInput != null) textInput.setEnabled(control);
@@ -1358,7 +1358,7 @@ public class ViewerActivity extends Activity {
     // ---------- đợt 2 (v7): micro, chọn màn hình ----------
 
     private void updateScreenBtn() {
-        screenBtn.setText(Màn hình " + (currentScreen + 1) + "/" + remoteScreens);
+        screenBtn.setText("Màn hình " + (currentScreen + 1) + "/" + remoteScreens);
         screenBtn.setEnabled(control && remoteScreens > 1);
     }
 
