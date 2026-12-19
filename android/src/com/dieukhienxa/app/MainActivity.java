@@ -116,11 +116,8 @@ public class MainActivity extends Activity {
                 View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
         loadCodes();
         buildUi();
-        if (Build.VERSION.SDK_INT >= 33
-                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 7);
-        }
+        // 11.2: không xin quyền ngay khi mở app. Quyền thông báo/micro
+        // chỉ xin đúng lúc bắt đầu chia sẻ/kết nối, từng hộp một.
         ui.post(statusTicker);
         checkAddressBookOnline();
         checkUpdate(true); // kiểm tra lặng lẽ, chỉ báo khi có bản mới
@@ -996,23 +993,51 @@ public class MainActivity extends Activity {
         }, "dkx-wol").start();
     }
 
+    private boolean pendingStartHost;
+
     private void startHost() {
         if (fixedSwitch != null && fixedSwitch.isChecked() && !applyFixedFromInputs()) {
             return;
         }
-        // Optional: lets the other side hear this phone (API 29+).
-        // Denied is fine — screen sharing still works without audio.
+        pendingStartHost = true;
+        continueStartHost();
+    }
+
+    // Xin quyền từng hộp một, đúng ngữ cảnh: thông báo (để hiện trạng
+    // thái chạy nền) -> micro (tiếng máy này, không bắt buộc) -> hộp
+    // chia sẻ màn hình của hệ thống. Từ chối quyền phụ vẫn chia sẻ được.
+    private void continueStartHost() {
+        if (!pendingStartHost) return;
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+                && !prefs().getBoolean("asked_notif", false)) {
+            prefs().edit().putBoolean("asked_notif", true).apply();
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 7);
+            return;
+        }
         if (Build.VERSION.SDK_INT >= 29
                 && checkSelfPermission(Manifest.permission.RECORD_AUDIO)
-                != PackageManager.PERMISSION_GRANTED) {
+                != PackageManager.PERMISSION_GRANTED
+                && !prefs().getBoolean("asked_audio", false)) {
+            prefs().edit().putBoolean("asked_audio", true).apply();
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 8);
+            return;
         }
+        pendingStartHost = false;
         if (!ControlAccessibilityService.isEnabled()) {
             toast("Chưa bật quyền trợ năng — máy kia sẽ chỉ xem được, không chạm được");
         }
         MediaProjectionManager mpm =
                 (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
         startActivityForResult(mpm.createScreenCaptureIntent(), REQ_CAPTURE);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions,
+            int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == 7 || requestCode == 8) continueStartHost();
     }
 
     @Override
@@ -1403,6 +1428,18 @@ public class MainActivity extends Activity {
                 }
                 if (!tmp.renameTo(dst)) {
                     throw new Exception("không lưu được file đã tải");
+                }
+                // Kiểm tra file tải về đúng app này và mới hơn bản đang
+                // dùng trước khi mở trình cài (cài đè giữ nguyên dữ liệu).
+                PackageInfo info = getPackageManager()
+                        .getPackageArchiveInfo(dst.getAbsolutePath(), 0);
+                if (info == null || !getPackageName().equals(info.packageName)) {
+                    throw new Exception("file tải về không đúng ứng dụng");
+                }
+                long vc = Build.VERSION.SDK_INT >= 28
+                        ? info.getLongVersionCode() : info.versionCode;
+                if (vc <= currentVersionCode()) {
+                    throw new Exception("file tải về không mới hơn bản đang dùng");
                 }
             } catch (Exception e) {
                 error = "Tải bản mới thất bại: " + e.getMessage();

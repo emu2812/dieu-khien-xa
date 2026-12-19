@@ -1,9 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Biểu tượng: màn hình máy tính + con trỏ + điện thoại, gọn trong
+     vùng an toàn 66/108 của adaptive icon để không bị cắt mép. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
+    <!-- màn hình -->
     <path android:fillColor="#FFFFFF"
-        android:pathData="M24,30 h44 v30 h-44 z M40,66 h12 l3,8 h-18 z M30,84 h32 v5 h-32 z" />
-    <path android:fillColor="#BFDBFE"
-        android:pathData="M72,42 h14 v34 h-14 z M77,72 h4 v4 h-4 z" />
+        android:pathData="M27,32 a4,4 0 0 1 4,-4 h34 a4,4 0 0 1 4,4 v24 a4,4 0 0 1 -4,4 h-34 a4,4 0 0 1 -4,-4 z" />
+    <path android:fillColor="#2563EB"
+        android:pathData="M31,32 h34 v24 h-34 z" />
+    <!-- chân màn hình -->
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M44,62 h8 l2,6 h-12 z M36,70 h24 a2,2 0 0 1 0,4 h-24 a2,2 0 0 1 0,-4 z" />
+    <!-- con trỏ -->
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M42,36 l13,9 l-6,1.5 l3.5,7 l-4,2 l-3.5,-7 l-4.5,4.5 z" />
+    <!-- điện thoại chồng góc phải -->
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M70,50 a4,4 0 0 1 4,-4 h6 a4,4 0 0 1 4,4 v26 a4,4 0 0 1 -4,4 h-6 a4,4 0 0 1 -4,-4 z" />
+    <path android:fillColor="#93C5FD"
+        android:pathData="M73,50 h8 v24 h-8 z" />
+    <path android:fillColor="#1D4ED8"
+        android:pathData="M75.5,76.5 a1.8,1.8 0 1 0 3.6,0 a1.8,1.8 0 1 0 -3.6,0" />
 </vector>

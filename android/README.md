@@ -3,6 +3,18 @@
 App Android điều khiển từ xa hai chiều điện thoại ↔ máy tính Windows, kiểu UltraViewer.
 Java thuần, không thư viện ngoài, không Gradle. Package `com.dieukhienxa.app`, minSdk 26, targetSdk 34.
 
+## Bản 11.2 (versionCode 19) — app thật tốt nhất
+- Biểu tượng mới: màn hình + con trỏ + điện thoại trong vùng an toàn adaptive
+  icon, có icon tròn và icon đơn sắc theo chủ đề (Android 13+).
+- Màn hình khởi động trắng gọn, biểu tượng app ở giữa (Android 12+).
+- Quyền xin đúng lúc, từng hộp một: mở app không hỏi gì; bấm Bắt đầu mới
+  hỏi thông báo rồi micro (mỗi quyền chỉ hỏi một lần), cuối cùng hộp chia
+  sẻ màn hình. Từ chối quyền phụ vẫn chia sẻ được.
+- Không sao lưu đám mây/chuyển máy (mật khẩu cố định, danh bạ không rời
+  máy); gỡ cài là sạch dữ liệu trong app, file đã nhận ở Downloads giữ nguyên.
+- Cập nhật: kiểm tra file tải về đúng gói và mới hơn trước khi cài; cài đè
+  giữ nguyên mã cố định, danh bạ và cài đặt.
+
 ## Hai chế độ
 - **A. Cho máy khác điều khiển điện thoại này**: app sinh mã 6 số + mật khẩu 4 số,
   hoặc bật công tắc "Dùng mã cố định" để đặt mã 6 số + mật khẩu 4-8 số dùng lại

@@ -32,11 +32,18 @@ jobs:
           go build -trimpath -ldflags "-s -w" -o dist/dieu-khien-xa.exe .
           ls -l dist/
 
+      - name: Build installer (NSIS)
+        working-directory: windows
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq nsis
+          makensis installer.nsi
+          ls -l dist/
+
       - name: Commit exe back to repo
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -f windows/dist/dieu-khien-xa.exe
+          git add -f windows/dist/dieu-khien-xa.exe windows/dist/Dieu-Khien-Xa-Setup.exe
           if git diff --cached --quiet; then
             echo "Exe khong doi, khong can commit."
           else
