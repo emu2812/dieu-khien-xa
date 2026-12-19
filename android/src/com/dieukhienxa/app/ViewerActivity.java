@@ -18,6 +18,8 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.pdf.PdfDocument;
@@ -247,18 +249,50 @@ public class ViewerActivity extends Activity {
         ui.postDelayed(pingLoop, 3000);
     }
 
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    /** Nút chữ phẳng trên nền đen: không hộp, không emoji. */
     private Button smallBtn(String s, View.OnClickListener l) {
         Button b = new Button(this);
         b.setText(s);
-        b.setTextSize(12);
+        b.setAllCaps(false);
+        b.setTextSize(14);
+        b.setTextColor(Color.WHITE);
         b.setMinHeight(0);
         b.setMinimumHeight(0);
-        b.setPadding(6, 8, 6, 8);
+        b.setPadding(dp(6), dp(10), dp(6), dp(10));
+        StateListDrawable bg = new StateListDrawable();
+        GradientDrawable pressed = new GradientDrawable();
+        pressed.setColor(Color.rgb(38, 38, 38));
+        pressed.setCornerRadius(dp(10));
+        GradientDrawable normal = new GradientDrawable();
+        normal.setColor(Color.TRANSPARENT);
+        normal.setCornerRadius(dp(10));
+        bg.addState(new int[]{android.R.attr.state_pressed}, pressed);
+        bg.addState(new int[]{}, normal);
+        b.setBackground(bg);
+        b.setStateListAnimator(null);
         b.setOnClickListener(l);
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         b.setLayoutParams(p);
         return b;
+    }
+
+    private EditText darkInput(String hint) {
+        EditText e = new EditText(this);
+        e.setHint(hint);
+        e.setTextSize(15);
+        e.setTextColor(Color.WHITE);
+        e.setHintTextColor(Color.rgb(120, 120, 120));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.rgb(28, 28, 30));
+        bg.setCornerRadius(dp(12));
+        e.setBackground(bg);
+        e.setPadding(dp(14), dp(12), dp(14), dp(12));
+        return e;
     }
 
     /** Nút điều khiển máy kia: bị khóa khi chỉ-xem (v9). */
@@ -283,21 +317,22 @@ public class ViewerActivity extends Activity {
         LinearLayout topRow = new LinearLayout(this);
         topRow.setGravity(Gravity.CENTER_VERTICAL);
         statusView = new TextView(this);
-        statusView.setTextColor(Color.WHITE);
-        statusView.setTextSize(12);
+        statusView.setTextColor(Color.rgb(163, 163, 163));
+        statusView.setTextSize(13);
         statusView.setSingleLine(true);
         statusView.setEllipsize(TextUtils.TruncateAt.END);
-        statusView.setPadding(10, 4, 6, 4);
+        statusView.setPadding(dp(8), dp(4), dp(6), dp(4));
         statusView.setText(invite != null
                 ? "Đang vào bằng link mời (mã " + code + ")…"
                 : "Đang kết nối mã " + code + "…");
         topRow.addView(statusView, new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        Button moreBtn = smallBtn("Thêm ▾", btn -> {
+        Button moreBtn = smallBtn("Thêm", btn -> {
             boolean show = moreBox.getVisibility() != View.VISIBLE;
             moreBox.setVisibility(show ? View.VISIBLE : View.GONE);
-            ((Button) btn).setText(show ? "Thu gọn ▴" : "Thêm ▾");
+            ((Button) btn).setText(show ? "Thu gọn" : "Thêm");
         });
+        moreBtn.setTextColor(Color.rgb(163, 163, 163));
         moreBtn.setLayoutParams(new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT));
@@ -307,7 +342,7 @@ public class ViewerActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT));
         topRow.addView(disconnectBtn);
-        root.addView(topRow);
+        topRow.setPadding(dp(8), dp(2), dp(8), dp(6));
 
         // Vai trò (điều khiển/chỉ xem) gộp vào dòng trạng thái ở trên,
         // không còn banner riêng chiếm chiều cao màn hình.
@@ -326,24 +361,21 @@ public class ViewerActivity extends Activity {
         screen.setOnTouchListener(this::onScreenTouch);
 
         LinearLayout row1 = new LinearLayout(this);
-        row1.addView(ctrlBtn("◀ Back", v -> sendBtn("back")));
-        row1.addView(ctrlBtn("⌂ Home", v -> sendBtn("home")));
-        row1.addView(ctrlBtn("▣ Gần đây", v -> sendBtn("recents")));
+        row1.addView(ctrlBtn("Quay lại", v -> sendBtn("back")));
+        row1.addView(ctrlBtn("Trang chủ", v -> sendBtn("home")));
+        row1.addView(ctrlBtn("Gần đây", v -> sendBtn("recents")));
         row1.addView(ctrlBtn("Chuột phải", v -> sendBtn("right")));
         row1.addView(ctrlBtn("Cuộn ↑", v -> sendBtn("scrollup")));
         row1.addView(ctrlBtn("Cuộn ↓", v -> sendBtn("scrolldown")));
         moreBox.addView(row1);
 
         LinearLayout row2 = new LinearLayout(this);
-        textInput = new EditText(this);
-        textInput.setHint("Gõ chữ gửi sang máy kia");
-        textInput.setTextColor(Color.WHITE);
-        textInput.setHintTextColor(Color.GRAY);
+        textInput = darkInput("Gõ chữ");
         LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 3f);
         textInput.setLayoutParams(tp);
         row2.addView(textInput);
-        row2.addView(ctrlBtn("Gửi chữ", v -> {
+        row2.addView(ctrlBtn("Gửi", v -> {
             String s = textInput.getText().toString();
             if (!s.isEmpty()) {
                 send("{\"t\":\"text\",\"s\":\"" + Json.esc(s) + "\"}");
@@ -355,11 +387,11 @@ public class ViewerActivity extends Activity {
         moreBox.addView(row2);
 
         LinearLayout row3 = new LinearLayout(this);
-        row3.addView(ctrlBtn("📁 Gửi file", v -> pickFile()));
-        audioBtn = ctrlBtn("🔊 Bật tiếng", v -> toggleAudio());
+        row3.addView(ctrlBtn("Gửi file", v -> pickFile()));
+        audioBtn = ctrlBtn("Bật tiếng", v -> toggleAudio());
         row3.addView(audioBtn);
         latencyView = new TextView(this);
-        latencyView.setTextColor(Color.rgb(147, 197, 253));
+        latencyView.setTextColor(Color.rgb(163, 163, 163));
         latencyView.setTextSize(13);
         latencyView.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams latP = new LinearLayout.LayoutParams(
@@ -371,83 +403,81 @@ public class ViewerActivity extends Activity {
         LinearLayout row4 = new LinearLayout(this);
         qualityBtn = ctrlBtn("Chất lượng: Tự động", v -> cycleQuality());
         row4.addView(qualityBtn);
-        viewOnlyBtn = ctrlBtn("👁 Chỉ xem: Tắt", v -> {
+        viewOnlyBtn = ctrlBtn("Chỉ xem: Tắt", v -> {
             viewOnlyOn = !viewOnlyOn;
             send("{\"t\":\"viewonly\",\"on\":" + viewOnlyOn + "}");
-            viewOnlyBtn.setText(viewOnlyOn ? "👁 Chỉ xem: BẬT" : "👁 Chỉ xem: Tắt");
+            viewOnlyBtn.setText(viewOnlyOn ? "Chỉ xem: Bật" : "Chỉ xem: Tắt");
         });
         row4.addView(viewOnlyBtn);
         lockInputBtn = ctrlBtn("Khóa nhập: Tắt", v -> {
             lockInputOn = !lockInputOn;
             send("{\"t\":\"lockinput\",\"on\":" + lockInputOn + "}");
             lockInputBtn.setText(lockInputOn
-                    ? "Khóa nhập máy kia: BẬT" : "Khóa nhập: Tắt");
+                    ? "Khóa nhập: Bật" : "Khóa nhập: Tắt");
         });
         row4.addView(lockInputBtn);
         blankBtn = ctrlBtn("Màn hình đen: Tắt", v -> {
             blankOn = !blankOn;
             send("{\"t\":\"blank\",\"on\":" + blankOn + "}");
-            blankBtn.setText(blankOn ? "Màn hình đen: BẬT" : "Màn hình đen: Tắt");
+            blankBtn.setText(blankOn ? "Màn hình đen: Bật" : "Màn hình đen: Tắt");
         });
         row4.addView(blankBtn);
         moreBox.addView(row4);
 
         LinearLayout row5 = new LinearLayout(this);
-        row5.addView(ctrlBtn("🔒 Khóa máy kia", v -> confirmSys("lock",
+        row5.addView(ctrlBtn("Khóa máy", v -> confirmSys("lock",
                 "Khóa màn hình máy kia?")));
         row5.addView(ctrlBtn("Khởi động lại", v -> confirmSys("restart",
                 "Khởi động lại máy kia? Phiên điều khiển sẽ ngắt.")));
-        row5.addView(ctrlBtn("Tắt máy kia", v -> confirmSys("shutdown",
+        row5.addView(ctrlBtn("Tắt máy", v -> confirmSys("shutdown",
                 "Tắt máy kia? Phiên điều khiển sẽ ngắt.")));
         moreBox.addView(row5);
 
         LinearLayout row6 = new LinearLayout(this);
-        zoomBtn = smallBtn("🔍 Thu phóng: 1x", v -> resetZoom());
+        zoomBtn = smallBtn("Thu phóng 1x", v -> resetZoom());
         row6.addView(zoomBtn);
-        rotateBtn = smallBtn("🔄 Xoay ngang", v -> toggleRotate());
+        rotateBtn = smallBtn("Xoay ngang", v -> toggleRotate());
         row6.addView(rotateBtn);
-        micBtn = ctrlBtn("🎤 Bật micro", v -> toggleMic());
+        micBtn = ctrlBtn("Bật micro", v -> toggleMic());
         row6.addView(micBtn);
-        screenBtn = ctrlBtn("🖥 Màn hình 1/1", v -> cycleScreen());
+        screenBtn = ctrlBtn("Màn hình 1/1", v -> cycleScreen());
         screenBtn.setEnabled(false);
         row6.addView(screenBtn);
-        row6.addView(ctrlBtn("🗂 Gửi thư mục", v -> pickFolder()));
+        row6.addView(ctrlBtn("Gửi thư mục", v -> pickFolder()));
         moreBox.addView(row6);
 
         LinearLayout row7 = new LinearLayout(this);
-        row7.addView(ctrlBtn("🗂 Duyệt file máy kia", v -> openBrowser()));
-        row7.addView(smallBtn("🖨 In màn hình", v -> printFrame()));
+        row7.addView(ctrlBtn("Duyệt file", v -> openBrowser()));
+        row7.addView(smallBtn("In", v -> printFrame()));
         moreBox.addView(row7);
 
         chatLogView = new TextView(this);
-        chatLogView.setTextColor(Color.WHITE);
+        chatLogView.setTextColor(Color.rgb(212, 212, 212));
         chatLogView.setTextSize(13);
-        chatLogView.setPadding(16, 2, 16, 2);
+        chatLogView.setPadding(dp(16), dp(2), dp(16), dp(2));
         ScrollView chatScroll = new ScrollView(this);
         chatScroll.addView(chatLogView);
         LinearLayout.LayoutParams chatP = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 90);
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(72));
         chatScroll.setLayoutParams(chatP);
         moreBox.addView(chatScroll);
 
         LinearLayout rowChat = new LinearLayout(this);
-        chatInput = new EditText(this);
-        chatInput.setHint("Nhắn tin cho máy kia");
-        chatInput.setTextColor(Color.WHITE);
-        chatInput.setHintTextColor(Color.GRAY);
+        chatInput = darkInput("Nhắn tin");
         LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 3f);
         chatInput.setLayoutParams(cp);
         rowChat.addView(chatInput);
-        rowChat.addView(smallBtn("💬 Gửi", v -> sendChat()));
+        rowChat.addView(smallBtn("Gửi", v -> sendChat()));
         moreBox.addView(rowChat);
 
         fileStatusView = new TextView(this);
-        fileStatusView.setTextColor(Color.rgb(147, 197, 253));
+        fileStatusView.setTextColor(Color.rgb(163, 163, 163));
         fileStatusView.setTextSize(13);
-        fileStatusView.setPadding(16, 2, 16, 6);
+        fileStatusView.setPadding(dp(16), dp(2), dp(16), dp(6));
         moreBox.addView(fileStatusView);
         root.addView(moreBox);
+        root.addView(topRow);
 
         setContentView(root);
     }
@@ -552,7 +582,7 @@ public class ViewerActivity extends Activity {
                     setStatus("Bạn đã được thăng quyền điều khiển máy kia ("
                             + viewersCount + " người xem)");
                     ui.post(() -> Toast.makeText(this,
-                            "🎮 Bạn đã được thăng quyền điều khiển",
+                            "Bạn đã được quyền điều khiển",
                             Toast.LENGTH_LONG).show());
                 } else {
                     maybeSendEncOn();
@@ -712,7 +742,7 @@ public class ViewerActivity extends Activity {
             browsePathView.setTextSize(13);
             box.addView(browsePathView);
             browseParentBtn = new Button(this);
-            browseParentBtn.setText("⬆ Thư mục cha");
+            browseParentBtn.setText("Thư mục cha");
             browseParentBtn.setOnClickListener(v -> {
                 String parent = parentPath(browsePath);
                 if (parent != null) requestLs(parent);
@@ -736,7 +766,7 @@ public class ViewerActivity extends Activity {
                     LinearLayout.LayoutParams.MATCH_PARENT, 900);
             box.addView(browseList, lp);
             browseDialog = new AlertDialog.Builder(this)
-                    .setTitle("🗂 File trên máy kia")
+                    .setTitle("File trên máy kia")
                     .setView(box)
                     .setNegativeButton("Đóng", null)
                     .create();
@@ -795,13 +825,13 @@ public class ViewerActivity extends Activity {
                         long size = it.optLong("size", 0);
                         browseNames.add(name);
                         browseDirs.add(dir);
-                        labels.add(dir ? "📁 " + name
-                                : "📄 " + name + "  (" + humanSize(size) + ")");
+                        labels.add(dir ? name + " /"
+                                : name + "  (" + humanSize(size) + ")");
                     }
                 }
                 if (browseDialog != null && browseDialog.isShowing()) {
                     browsePathView.setText((browsePath.isEmpty() ? "(mặc định)" : browsePath)
-                            + (err.isEmpty() ? "" : "\n⚠ " + err)
+                            + (err.isEmpty() ? "" : "\n" + err)
                             + (labels.isEmpty() && err.isEmpty() ? "\n(thư mục trống)" : ""));
                     browseParentBtn.setEnabled(!browseAtRoot
                             && parentPath(browsePath) != null);
@@ -1000,8 +1030,8 @@ public class ViewerActivity extends Activity {
     private void applyRoleUi() {
         // 10.1: vai trò hiện ngay trên dòng trạng thái duy nhất.
         setStatus(control
-                ? "🎮 Đang điều khiển • " + viewersCount + " người xem"
-                : "👁 CHỈ XEM • " + viewersCount
+                ? Đang điều khiển · " + viewersCount + " người xem"
+                : Chỉ xem · " + viewersCount
                         + " người xem (chat vẫn gửi được)");
         for (Button b : controlBtns) b.setEnabled(control);
         if (textInput != null) textInput.setEnabled(control);
@@ -1307,7 +1337,7 @@ public class ViewerActivity extends Activity {
         screen.setScaleY(zoomScale);
         screen.setTranslationX(zoomTx);
         screen.setTranslationY(zoomTy);
-        zoomBtn.setText(String.format(Locale.US, "🔍 Thu phóng: %.1fx", zoomScale));
+        zoomBtn.setText(String.format(Locale.US, "Thu phóng %.1fx", zoomScale));
     }
 
     private void resetZoom() {
@@ -1322,13 +1352,13 @@ public class ViewerActivity extends Activity {
         setRequestedOrientation(landscape
                 ? ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
                 : ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
-        rotateBtn.setText(landscape ? "🔄 Xoay dọc" : "🔄 Xoay ngang");
+        rotateBtn.setText(landscape ? "Xoay dọc" : "Xoay ngang");
     }
 
     // ---------- đợt 2 (v7): micro, chọn màn hình ----------
 
     private void updateScreenBtn() {
-        screenBtn.setText("🖥 Màn hình " + (currentScreen + 1) + "/" + remoteScreens);
+        screenBtn.setText(Màn hình " + (currentScreen + 1) + "/" + remoteScreens);
         screenBtn.setEnabled(control && remoteScreens > 1);
     }
 
@@ -1397,7 +1427,7 @@ public class ViewerActivity extends Activity {
             micRecord.startRecording();
             micOn = true;
             send("{\"t\":\"mic\",\"on\":true}");
-            ui.post(() -> micBtn.setText("🎤 Tắt micro"));
+            ui.post(() -> micBtn.setText("Tắt micro"));
             micThread = new Thread(() -> {
                 byte[] msg = new byte[3201]; // 0x04 + 100ms PCM16 16kHz mono
                 msg[0] = 0x04;
@@ -1437,7 +1467,7 @@ public class ViewerActivity extends Activity {
             micThread.interrupt();
             micThread = null;
         }
-        if (was) ui.post(() -> micBtn.setText("🎤 Bật micro"));
+        if (was) ui.post(() -> micBtn.setText("Bật micro"));
     }
 
     /** Tiếng micro máy kia gửi sang (0x04): phát ra loa máy này. */
@@ -1669,7 +1699,7 @@ public class ViewerActivity extends Activity {
         audioQueue.clear();
         audioTrack.play();
         audioOn = true;
-        ui.post(() -> audioBtn.setText("🔇 Tắt tiếng"));
+        ui.post(() -> audioBtn.setText("Tắt tiếng"));
         audioThread = new Thread(() -> {
             while (audioOn) {
                 try {
@@ -1698,7 +1728,7 @@ public class ViewerActivity extends Activity {
             audioTrack = null;
         }
         audioQueue.clear();
-        if (was) ui.post(() -> audioBtn.setText("🔊 Bật tiếng"));
+        if (was) ui.post(() -> audioBtn.setText("Bật tiếng"));
     }
 
     private void queueAudio(byte[] data) {

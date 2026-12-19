@@ -12,12 +12,12 @@ const PAGE = `<!DOCTYPE html>
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-         background:#0f172a; color:#e2e8f0; }
-  header { padding:6px 10px 2px; text-align:center; }
-  h1 { margin:0; font-size:18px; letter-spacing:.5px; display:inline; }
+         background:#000; color:#f5f5f5; }
+  header { padding:10px 12px 4px; text-align:left; }
+  h1 { margin:0; font-size:17px; font-weight:700; }
   .sub { color:#22c55e; font-size:12px; margin-top:2px; }
   main { max-width:none; margin:0; padding:4px 6px 12px; }
-  .card { background:#1e293b; border:1px solid #334155; border-radius:10px; padding:8px; margin-bottom:6px; }
+  .card { background:#111; border:1px solid #262626; border-radius:12px; padding:10px; margin-bottom:8px; }
   .row { display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end; }
   label { display:block; font-size:11px; color:#94a3b8; margin-bottom:2px; }
   input[type=text], input[type=tel] { background:#0f172a; color:#f1f5f9; border:1px solid #475569;
@@ -62,25 +62,25 @@ const PAGE = `<!DOCTYPE html>
 <body>
 <header>
   <h1>Điều Khiển Xa</h1>
-  <div class="sub">Miễn phí hoàn toàn · Không giới hạn thời gian phiên · Không bắt tài khoản</div>
+  
 </header>
 <main>
   <div class="card">
     <div class="row">
-      <div><label for="code">Mã kết nối (6 số)</label>
+      <div><label for="code">Mã</label>
         <input id="code" type="tel" inputmode="numeric" maxlength="6" placeholder="000000" autocomplete="off"></div>
-      <div><label for="pass">Mật khẩu (4-8 số)</label>
+      <div><label for="pass">Mật khẩu</label>
         <input id="pass" type="tel" inputmode="numeric" maxlength="8" placeholder="0000" autocomplete="off"></div>
-      <button id="btnConnect" class="primary">Kết nối và điều khiển</button>
+      <button id="btnConnect" class="primary">Kết nối</button>
       <button id="btnDisconnect" class="danger" disabled>Ngắt</button>
     </div>
-    <div id="status"><span class="dot" id="dot"></span><span id="statusText">Chưa kết nối. Mở app trên máy cần điều khiển, lấy mã và mật khẩu rồi nhập vào đây.</span></div>
+    <div id="status"><span class="dot" id="dot"></span><span id="statusText">Chưa kết nối</span></div>
     <div id="peerInfo"></div>
     <div id="roleInfo"></div>
   </div>
 
   <div id="screenWrap" tabindex="0">
-    <div id="placeholder">Màn hình máy kia sẽ hiện ở đây.<br>Di chuột là con trỏ máy kia đi theo, click/kéo/lăn chuột như dùng trực tiếp. Click vào màn hình rồi gõ bàn phím trực tiếp.</div>
+    <div id="placeholder">Màn hình máy kia</div>
     <img id="screen" alt="Màn hình máy được điều khiển" draggable="false">
     <canvas id="screenCanvas" style="width:100%;height:auto;max-height:calc(100vh - 150px);object-fit:contain;display:none;pointer-events:none"></canvas>
   </div>

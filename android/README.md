@@ -228,3 +228,13 @@ thì ký bằng khóa cố định để cài đè bản cũ; không có secret 
   chặn dữ liệu vượt khai báo, zip nén mức nhanh, PCM không copy thừa,
   dừng hẳn luồng file khi đóng để khỏi rò thread.
 - Cử chỉ kéo: mỗi đoạn 16ms thay 50ms (trần 20 điểm/giây) cho kéo mượt.
+
+## Giao diện cực đơn giản (10.3, versionCode 16)
+- Thiết kế lại như app lớn: nền trắng sạch một màu, một màu nhấn
+  duy nhất, chữ lớn rõ, khoảng trắng rộng, không hộp lồng nhau,
+  không emoji trang trí, nhãn ngắn.
+- Màn hình chính: tiêu đề nhỏ, hai khối tách bằng khoảng trắng,
+  mã thật lớn ở giữa, một nút chính to toàn bề ngang mỗi khối,
+  nút Thêm chữ nhỏ ở giữa, danh bạ hàng chữ sạch chấm trạng thái.
+- Màn hình điều khiển: hình hết màn hình đen, một hàng mờ ở dưới
+  gồm trạng thái + Thêm + Ngắt; mọi nút phụ chữ phẳng sau Thêm.
