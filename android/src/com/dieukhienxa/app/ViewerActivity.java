@@ -397,16 +397,12 @@ public class ViewerActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT));
         topRow.addView(moreBtn);
-        Button disconnectBtn = smallBtn("Ngắt", btn -> finish());
-        disconnectBtn.setLayoutParams(new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT));
-        topRow.addView(disconnectBtn);
         topRow.setPadding(dp(8), dp(2), dp(8), dp(6));
 
         // Vai trò (điều khiển/chỉ xem) gộp vào dòng trạng thái ở trên,
         // không còn banner riêng chiếm chiều cao màn hình.
 
+        root.addView(topRow);
         FrameLayout frame = new FrameLayout(this);
         LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
@@ -430,10 +426,18 @@ public class ViewerActivity extends Activity {
         root.addView(frame);
         screen.setOnTouchListener(this::onScreenTouch);
 
+        // Hàng nút cần thiết: luôn hiện, không giấu trong Thêm.
+        LinearLayout essentialRow = new LinearLayout(this);
+        essentialRow.addView(ctrlBtn("Quay lại", v -> sendBtn("back")));
+        essentialRow.addView(ctrlBtn("Trang chủ", v -> sendBtn("home")));
+        essentialRow.addView(ctrlBtn("Gần đây", v -> sendBtn("recents")));
+        essentialRow.addView(ctrlBtn("Gửi file", v -> pickFile()));
+        audioBtn = ctrlBtn("Bật tiếng", v -> toggleAudio());
+        essentialRow.addView(audioBtn);
+        essentialRow.addView(smallBtn("Ngắt", btn -> finish()));
+        root.addView(essentialRow);
+
         LinearLayout row1 = new LinearLayout(this);
-        row1.addView(ctrlBtn("Quay lại", v -> sendBtn("back")));
-        row1.addView(ctrlBtn("Trang chủ", v -> sendBtn("home")));
-        row1.addView(ctrlBtn("Gần đây", v -> sendBtn("recents")));
         row1.addView(ctrlBtn("Chuột phải", v -> sendBtn("right")));
         row1.addView(ctrlBtn("Cuộn ↑", v -> sendBtn("scrollup")));
         row1.addView(ctrlBtn("Cuộn ↓", v -> sendBtn("scrolldown")));
@@ -457,9 +461,6 @@ public class ViewerActivity extends Activity {
         moreBox.addView(row2);
 
         LinearLayout row3 = new LinearLayout(this);
-        row3.addView(ctrlBtn("Gửi file", v -> pickFile()));
-        audioBtn = ctrlBtn("Bật tiếng", v -> toggleAudio());
-        row3.addView(audioBtn);
         latencyView = new TextView(this);
         latencyView.setTextColor(Color.rgb(163, 163, 163));
         latencyView.setTextSize(13);
@@ -558,7 +559,6 @@ public class ViewerActivity extends Activity {
         fileStatusView.setPadding(dp(16), dp(2), dp(16), dp(6));
         moreBox.addView(fileStatusView);
         root.addView(moreBox);
-        root.addView(topRow);
 
         setContentView(root);
     }

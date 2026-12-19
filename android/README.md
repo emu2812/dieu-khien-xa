@@ -3,6 +3,11 @@
 App Android điều khiển từ xa hai chiều điện thoại ↔ máy tính Windows, kiểu UltraViewer.
 Java thuần, không thư viện ngoài, không Gradle. Package `com.dieukhienxa.app`, minSdk 26, targetSdk 34.
 
+## Bản 11.4 (versionCode 21) — nút cần hiện rõ
+- Màn hình điều khiển: hàng nút luôn hiện Quay lại / Trang chủ / Gần đây /
+  Gửi file / Bật tiếng / Ngắt; mọi nút phụ còn lại trong Thêm, không trùng.
+- Màn hình chính: Bắt đầu/Dừng, Kết nối, Cập nhật hiện rõ.
+
 ## Bản 11.2 (versionCode 19) — app thật tốt nhất
 - Biểu tượng mới: màn hình + con trỏ + điện thoại trong vùng an toàn adaptive
   icon, có icon tròn và icon đơn sắc theo chủ đề (Android 13+).

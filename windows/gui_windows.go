@@ -1,12 +1,13 @@
 package main
 
-// Giao diện cửa sổ đẹp, cực đơn giản (10.2): trắng sạch, mã thật lớn,
-// mật khẩu, trạng thái một dòng, ba nút Sao chép link / Chạy nền /
-// Cập nhật. Win32 thuần qua syscall, không thư viện ngoài.
+// Giao diện cửa sổ (11.4): chỉ nút cần hiện rõ — Sao chép link,
+// Chạy nền, Cập nhật, Dừng, Kết nối máy kia. Nút thừa (Lệnh nâng cao)
+// đã bỏ khỏi cửa sổ chính; console vẫn mở bằng tham số -console.
 // Console vẫn giữ cho lệnh nâng cao; GUI lỗi thì lùi về console.
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -49,7 +50,7 @@ const (
 	btnCopyLink   = 2001
 	btnBackground = 2002
 	btnUpdate     = 2003
-	btnConsole    = 2004
+	btnStop       = 2004
 	btnConnectOther = 2005
 )
 
@@ -144,8 +145,8 @@ func guiWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 			hideGuiToBackground()
 		case btnUpdate:
 			go runUpdate()
-		case btnConsole:
-			showConsoleWindow()
+		case btnStop:
+			os.Exit(0)
 		case btnConnectOther:
 			code := getText(guiOtherCode.Load())
 			pass := getText(guiOtherPass.Load())
@@ -259,7 +260,7 @@ func startGui() bool {
 		guiControl("BUTTON", "Sao chép link", wsChild|wsVisible|wsTabStop|bsDefPushButton, 52, 330, 320, 48, btnCopyLink, btnFont)
 		guiControl("BUTTON", "Chạy nền", wsChild|wsVisible|wsTabStop|bsPushButton, 52, 390, 152, 44, btnBackground, btnFont)
 		guiControl("BUTTON", "Cập nhật", wsChild|wsVisible|wsTabStop|bsPushButton, 220, 390, 152, 44, btnUpdate, btnFont)
-		guiControl("BUTTON", "Lệnh nâng cao", wsChild|wsVisible|wsTabStop|bsPushButton, 52, 446, 320, 36, btnConsole, smallFont)
+		guiControl("BUTTON", "Dừng", wsChild|wsVisible|wsTabStop|bsPushButton, 52, 446, 320, 40, btnStop, btnFont)
 		guiControl("STATIC", "Điều khiển máy khác", wsChild|wsVisible|ssCenter, 20, 500, 384, 24, 0, smallFont)
 		guiControl("STATIC", "Mã máy kia", wsChild|wsVisible|ssCenter, 52, 532, 152, 20, 0, smallFont)
 		guiControl("STATIC", "Mật khẩu", wsChild|wsVisible|ssCenter, 220, 532, 152, 20, 0, smallFont)

@@ -276,6 +276,10 @@ thì tự lùi về console.
   giao thức không đổi nên phía xem không cần cập nhật.
 - Nhấn/thả chuột gộp di chuyển + nút vào một lần SendInput.
 
+## Bản 11.4
+
+- Cửa sổ chính chỉ hiện nút cần: Sao chép link, Chạy nền, Cập nhật, Dừng, Kết nối máy kia. Bỏ nút Lệnh nâng cao khỏi cửa sổ chính (console vẫn mở bằng tham số -console).
+
 ## Bản 11.3
 - Mở chương trình lần nữa khi đang chạy nền: cửa sổ có mã/mật khẩu hiện lại thay vì im lặng thoát (nguyên nhân "máy kia không có mã").
 - Cửa sổ chính thêm mục "Điều khiển máy khác": nhập mã 6 số + mật khẩu máy kia, bấm Kết nối máy kia mở trang điều khiển.
