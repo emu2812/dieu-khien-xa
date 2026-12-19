@@ -238,3 +238,21 @@ thì ký bằng khóa cố định để cài đè bản cũ; không có secret 
   nút Thêm chữ nhỏ ở giữa, danh bạ hàng chữ sạch chấm trạng thái.
 - Màn hình điều khiển: hình hết màn hình đen, một hàng mờ ở dưới
   gồm trạng thái + Thêm + Ngắt; mọi nút phụ chữ phẳng sau Thêm.
+
+## Trackpad máy tính (11.0, versionCode 17)
+- Điện thoại điều khiển máy tính: chế độ trackpad như app lớn, bật/tắt
+  trong Thêm và nhớ lựa chọn (mặc định bật khi máy kia là máy tính;
+  điều khiển điện thoại vẫn chạm trực tiếp). Một ngón vuốt di con trỏ
+  tương đối có gia tốc nhẹ, chạm bấm tại con trỏ, giữ rồi kéo để kéo
+  thả, hai ngón vuốt cuộn dọc/ngang, chạm hai ngón chuột phải, chụm
+  hai ngón thu phóng. Con trỏ vẽ tại chỗ trên hình vì hình chụp máy
+  tính không có con trỏ hệ thống.
+- Host hình: khung cuối trước khi màn hình tĩnh không còn bị nhịp
+  thưa khung nuốt mất (hẹn lấy khung mới nhất đúng nhịp); băm tĩnh
+  32x32 và băm ô 12x12 nhạy hơn với thay đổi nhỏ; khung đầy đủ định
+  kỳ 30 giây thay 10 giây đỡ mạng/pin (phía xem vẫn xin đồng bộ lại
+  khi rớt khung); buffer băm ô tái dùng.
+- Viewer: khung đầy đủ bỏ hàng đợi ô cũ để hình không trễ sau mạng
+  yếu; Rect ghép ô tái dùng; move gộp 60 gói/giây dùng chung cho
+  trackpad và kéo giữ.
+- Nối lại hai phía: giãn ngẫu nhiên ±25% quanh backoff, trần 15 giây.

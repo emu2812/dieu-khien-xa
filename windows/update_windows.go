@@ -22,7 +22,7 @@ import (
 
 // appVersion là phiên bản của bản Windows này; tăng mỗi lần phát hành và
 // đồng bộ với version.json trong kho mã (máy chủ đọc file đó trả /api/version).
-const appVersion = "10.2"
+const appVersion = "11.0"
 
 const versionURL = "https://dieu-khien-xa.nguyenhailinh140101.workers.dev/api/version"
 

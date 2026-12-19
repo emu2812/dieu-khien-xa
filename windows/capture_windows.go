@@ -101,17 +101,27 @@ func releaseCapLocked() {
 	capSt = capState{}
 }
 
-// captureScreen chụp màn hình đang chọn. Ảnh trả về là bộ đệm dùng
-// chung: khung chụp kế tiếp ghi đè, phía gọi dùng xong trước lần chụp
-// sau (vòng hình đúng như vậy).
+// captureScreen chụp màn hình đang chọn: DXGI Desktop Duplication
+// trước (chỉ vùng thay đổi, tĩnh không sao chép), lỗi thì lùi GDI.
+// Ảnh trả về là bộ đệm dùng chung: khung chụp kế tiếp ghi đè, phía
+// gọi dùng xong trước lần chụp sau (vòng hình đúng như vậy).
 func captureScreen() (*image.RGBA, error) {
 	mon := currentMonitor()
-	w, h := mon.width(), mon.height()
-	if w <= 0 || h <= 0 {
+	if mon.width() <= 0 || mon.height() <= 0 {
 		return nil, fmt.Errorf("không lấy được kích thước màn hình")
 	}
 	capMu.Lock()
 	defer capMu.Unlock()
+	if img, ok := captureDXGILocked(mon); ok {
+		return img, nil
+	}
+	dxgiCaptureStatic = false
+	return captureGDILocked(mon)
+}
+
+// captureGDILocked chụp bằng GDI, phải gọi dưới capMu.
+func captureGDILocked(mon monitorRect) (*image.RGBA, error) {
+	w, h := mon.width(), mon.height()
 	hdcScreen, _, _ := procGetDC.Call(0)
 	if hdcScreen == 0 {
 		return nil, fmt.Errorf("GetDC thất bại")

@@ -147,15 +147,21 @@ func doTap(x, y float64) {
 }
 
 func doDown(x, y float64) {
-	mouseMoveTo(x, y)
-	sendMouse(0, 0, 0, mouseLeftDown)
+	dx, dy := absXY(x, y)
+	sendBatch([]inputEvent{
+		mouseEv(dx, dy, 0, mouseMove|mouseAbsolute|mouseVirtualDesk),
+		mouseEv(0, 0, 0, mouseLeftDown),
+	})
 }
 
 func doMove(x, y float64) { mouseMoveTo(x, y) }
 
 func doUp(x, y float64) {
-	mouseMoveTo(x, y)
-	sendMouse(0, 0, 0, mouseLeftUp)
+	dx, dy := absXY(x, y)
+	sendBatch([]inputEvent{
+		mouseEv(dx, dy, 0, mouseMove|mouseAbsolute|mouseVirtualDesk),
+		mouseEv(0, 0, 0, mouseLeftUp),
+	})
 }
 
 func doSwipe(x1, y1, x2, y2 float64, ms int) {

@@ -249,3 +249,17 @@ nhấp đúp biểu tượng mở lại. Console đen chỉ còn là nơi gõ l�
 cao (tham số `-console` mở thẳng console như cũ); giao diện cửa sổ lỗi
 thì tự lùi về console.
 
+
+## Bản 11.0 — chụp màn hình DXGI như app lớn
+
+- Chụp màn hình bằng DXGI Desktop Duplication (đường chụp của
+  AnyDesk/RustDesk/Parsec) thay GDI khi dùng được: GPU chỉ giao khung
+  khi màn hình đổi, chỉ sao chép vùng thay đổi (dirty rects), màn hình
+  tĩnh không sao chép pixel nào và vòng hình bỏ qua băm toàn khung.
+- Tự lùi về GDI khi DXGI lỗi: khóa máy, đổi chế độ hiển thị, mất
+  quyền truy cập, màn hình xoay dọc, định dạng lạ, hoặc màn hình
+  thuộc GPU khác với thiết bị D3D11 mặc định. Nghỉ vài giây rồi tự
+  thử DXGI lại; console báo một dòng khi lùi và khi dùng lại được.
+- Giữ nguyên ô lưới, hồ sơ quyền, cửa sổ đẹp và mọi chức năng;
+  giao thức không đổi nên phía xem không cần cập nhật.
+- Nhấn/thả chuột gộp di chuyển + nút vào một lần SendInput.

@@ -836,7 +836,6 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 			if err != nil {
 				continue
 			}
-			h := frameHash(img.Pix)
 			now := time.Now()
 			forced := forceFrame.Load() != lastForce
 			lastForce = forceFrame.Load()
@@ -857,6 +856,11 @@ func runSession(code, pass, name string, restart <-chan struct{}) error {
 				qMax != prevQMax || qJPG != prevQJPG ||
 				now.Sub(lastFull) >= 5*time.Second
 			wasPeer = true
+			if !needFull && captureWasStatic() {
+				staticStreak++
+				continue // DXGI báo tĩnh: không băm, không gửi
+			}
+			h := frameHash(img.Pix)
 			if !needFull && h == lastHash {
 				staticStreak++
 				continue // hình tĩnh: chờ khung đầy đủ nhịp sống 5 giây

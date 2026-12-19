@@ -232,6 +232,8 @@ public class HostService extends Service {
     private int screenW, screenH, densityDpi;
     private volatile boolean stopping;
     private long lastFrameAt;
+    private boolean frameRetryScheduled;
+    private final int[] cellHashBuf = new int[48];
     private long lastSentFrameAt;
     private int lastFrameHash;
     private boolean wakeLockActive;
@@ -454,13 +456,31 @@ public class HostService extends Service {
     }
 
     private void onFrame() {
+        if (stopping || imageReader == null) return;
         Image image = null;
         try {
+            long now = System.currentTimeMillis();
+            if (!peerOn || !peerApproved || blankOn || ws == null || !ws.isOpen()) {
+                image = imageReader.acquireLatestImage();
+                return;
+            }
+            long waitMs = qualityGapMs - (now - lastFrameAt);
+            if (waitMs > 0) {
+                // Chưa lấy ảnh khỏi hàng đợi: khung cuối cùng trước khi
+                // màn hình tĩnh không bị nuốt mất (trước đây lấy rồi bỏ,
+                // phía xem kẹt hình cũ). Hẹn đúng nhịp rồi lấy khung mới nhất.
+                if (!frameRetryScheduled && captureHandler != null) {
+                    frameRetryScheduled = true;
+                    captureHandler.postDelayed(() -> {
+                        frameRetryScheduled = false;
+                        onFrame();
+                    }, waitMs);
+                }
+                return;
+            }
             image = imageReader.acquireLatestImage();
             if (image == null) return;
-            long now = System.currentTimeMillis();
-            if (!peerOn || !peerApproved || blankOn || ws == null || !ws.isOpen()) return;
-            if (now - lastFrameAt < qualityGapMs) return;
+            now = System.currentTimeMillis();
             lastFrameAt = now;
             if (now - lastWakeRenewAt > 5 * 60_000) updateWakeLock(true);
 
@@ -483,10 +503,10 @@ public class HostService extends Service {
             // Màn hình tĩnh: băm mẫu thẳng từ bộ đệm ảnh, giống khung
             // trước thì bỏ qua TRƯỚC khi tạo/copy bitmap nào (trước đây
             // copy toàn màn hình rồi mới biết tĩnh). Khung đầy đủ định
-            // kỳ 10 giây làm nhịp sống/đồng bộ lại ô lưới.
+            // kỳ 30 giây làm nhịp sống/đồng bộ lại ô lưới.
             int hash = sampleHashBuffer(buffer, frameW, frameH, rowStride, pixelStride);
             if (hash == lastFrameHash && !needFullFrame
-                    && now - lastFullFrameAt < 10_000) {
+                    && now - lastFullFrameAt < 30_000) {
                 return;
             }
             lastFrameHash = hash;
@@ -519,16 +539,16 @@ public class HostService extends Service {
         }
     }
 
-    /** Băm mẫu 16x16 điểm thẳng từ bộ đệm RGBA, không cần bitmap. */
+    /** Băm mẫu 32x32 điểm thẳng từ bộ đệm RGBA, không cần bitmap. */
     private static int sampleHashBuffer(ByteBuffer buf, int w, int h,
                                         int rowStride, int pixelStride) {
         int hash = w * 31 + h;
         int limit = buf.capacity();
-        for (int gy = 0; gy < 16; gy++) {
-            int y = Math.min(h - 1, (gy * h) / 16);
+        for (int gy = 0; gy < 32; gy++) {
+            int y = Math.min(h - 1, (gy * h) / 32);
             int rowOff = y * rowStride;
-            for (int gx = 0; gx < 16; gx++) {
-                int x = Math.min(w - 1, (gx * w) / 16);
+            for (int gx = 0; gx < 32; gx++) {
+                int x = Math.min(w - 1, (gx * w) / 32);
                 int off = rowOff + x * pixelStride;
                 hash = hash * 31 + (off + 4 <= limit ? buf.getInt(off) : 0);
             }
@@ -541,15 +561,15 @@ public class HostService extends Service {
         b[off + 1] = (byte) ((v >> 8) & 0xFF);
     }
 
-    /** Băm mẫu 8x8 điểm trong một ô từ mảng pixel lấy hàng loạt
+    /** Băm mẫu 12x12 điểm trong một ô từ mảng pixel lấy hàng loạt
      *  (getPixel từng điểm là hàng nghìn lần gọi JNI mỗi khung). */
     private static int cellHash(int[] px, int w, int x0, int y0, int x1, int y1) {
         int hash = (x1 - x0) * 31 + (y1 - y0);
-        for (int gy = 0; gy < 8; gy++) {
-            int y = y0 + Math.min(y1 - y0 - 1, (gy * (y1 - y0)) / 8);
+        for (int gy = 0; gy < 12; gy++) {
+            int y = y0 + Math.min(y1 - y0 - 1, (gy * (y1 - y0)) / 12);
             int rowOff = y * w;
-            for (int gx = 0; gx < 8; gx++) {
-                int x = x0 + Math.min(x1 - x0 - 1, (gx * (x1 - x0)) / 8);
+            for (int gx = 0; gx < 12; gx++) {
+                int x = x0 + Math.min(x1 - x0 - 1, (gx * (x1 - x0)) / 12);
                 hash = hash * 31 + px[rowOff + x];
             }
         }
@@ -577,7 +597,7 @@ public class HostService extends Service {
             cellPixels = new int[w * h];
         }
         bitmap.getPixels(cellPixels, 0, w, 0, 0, w, h);
-        int[] hashes = new int[cols * rows];
+        int[] hashes = cellHashBuf;
         for (int r = 0; r < rows; r++) {
             int y0 = r * h / rows, y1 = (r + 1) * h / rows;
             for (int c = 0; c < cols; c++) {
@@ -585,19 +605,21 @@ public class HostService extends Service {
                 hashes[r * cols + c] = cellHash(cellPixels, w, x0, y0, x1, y1);
             }
         }
+        int cellCount = cols * rows;
         boolean sameGrid = lastCellHashes != null
                 && cols == lastGridCols && rows == lastGridRows
-                && w == lastSentW && h == lastSentH
-                && lastCellHashes.length == hashes.length;
+                && w == lastSentW && h == lastSentH;
+        // lastCellHashes là bản sao riêng (không dùng chung buffer tính
+        // hiện tại, nếu không so sánh sẽ luôn bằng nhau).
         int changed = 0;
         if (sameGrid) {
-            for (int i = 0; i < hashes.length; i++) {
+            for (int i = 0; i < cellCount; i++) {
                 if (hashes[i] != lastCellHashes[i]) changed++;
             }
         }
         boolean full = needFullFrame || !sameGrid
-                || now - lastFullFrameAt >= 10_000
-                || changed * 2 > hashes.length;
+                || now - lastFullFrameAt >= 30_000
+                || changed * 2 > cellCount;
         if (!full && changed == 0) {
             // Tĩnh và chưa tới mốc khung đầy đủ định kỳ: không gửi gì.
             return;
@@ -651,7 +673,10 @@ public class HostService extends Service {
                 }
             }
         }
-        lastCellHashes = hashes;
+        if (lastCellHashes == null || lastCellHashes.length < cellCount) {
+            lastCellHashes = new int[48];
+        }
+        System.arraycopy(hashes, 0, lastCellHashes, 0, cellCount);
         lastGridCols = cols;
         lastGridRows = rows;
         lastSentW = w;
@@ -711,8 +736,13 @@ public class HostService extends Service {
                 }
                 if (stopping) break;
                 refreshNotification();
-                try { Thread.sleep(backoff); } catch (InterruptedException e) { break; }
-                backoff = Math.min(30000, Math.max(1000, backoff * 2));
+                // Giãn ngẫu nhiên ±25%: nhiều máy cùng rớt mạng không
+                // dồn dập nối lại cùng một nhịp; trần 15 giây như viewer.
+                long sleepMs = backoff + (long) (backoff
+                        * (Math.random() * 0.5 - 0.25));
+                try { Thread.sleep(Math.max(250, sleepMs)); }
+                catch (InterruptedException e) { break; }
+                backoff = Math.min(15000, Math.max(1000, backoff * 2));
             }
         }, "dkx-host-ws");
         wsThread.setDaemon(true);

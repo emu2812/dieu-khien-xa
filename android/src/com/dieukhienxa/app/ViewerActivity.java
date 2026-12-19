@@ -105,9 +105,43 @@ public class ViewerActivity extends Activity {
         if (!hasPendingMove) return;
         hasPendingMove = false;
         lastMoveSentAt = System.currentTimeMillis();
-        float[] n = normalize(pendingMoveX, pendingMoveY, normA);
-        if (n != null) send(pt("move", n[0], n[1]));
+        send(pt("move", pendingMoveX, pendingMoveY));
     };
+
+    /** Gửi move tối đa ~60 gói/giây, giữ điểm mới nhất (tọa độ 0..1). */
+    private void sendMoveCoalesced(float nx, float ny) {
+        long nowMs = System.currentTimeMillis();
+        if (nowMs - lastMoveSentAt >= 16) {
+            hasPendingMove = false;
+            lastMoveSentAt = nowMs;
+            send(pt("move", nx, ny));
+        } else {
+            pendingMoveX = nx;
+            pendingMoveY = ny;
+            if (!hasPendingMove) {
+                hasPendingMove = true;
+                ui.postDelayed(moveSender, 16 - (nowMs - lastMoveSentAt));
+            }
+        }
+    }
+
+    private boolean trackpadActive() {
+        return trackpadOn && "pc".equals(peerKind);
+    }
+
+    /** Con trỏ vẽ tại chỗ: hình chụp máy tính không có con trỏ hệ thống. */
+    private void updateCursorView() {
+        if (cursorView == null || screen == null) return;
+        boolean show = trackpadActive() && peerOn && control;
+        cursorView.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (!show) return;
+        float[] r = displayedRect();
+        if (r == null) { cursorView.setVisibility(View.GONE); return; }
+        float x = zoomTx + (r[0] + cursorX * r[2]) * zoomScale;
+        float y = zoomTy + (r[1] + cursorY * r[3]) * zoomScale;
+        cursorView.setX(x - cursorView.getWidth() / 2f);
+        cursorView.setY(y - cursorView.getHeight() / 2f);
+    }
     private final AtomicBoolean frameUiPending = new AtomicBoolean(false);
     private long lastTileCountedAt;
     private WsClient ws;
@@ -137,7 +171,23 @@ public class ViewerActivity extends Activity {
     private EditText chatInput;
     private Button qualityBtn, viewOnlyBtn, lockInputBtn, blankBtn;
     // Đợt 2 (v7): thu phóng/xoay, micro, chọn màn hình
-    private Button zoomBtn, rotateBtn, micBtn, screenBtn;
+    private Button zoomBtn, rotateBtn, micBtn, screenBtn, trackpadBtn;
+    // Trackpad (11.0): điện thoại điều khiển máy tính như Chrome Remote
+    // Desktop — vuốt di con trỏ tương đối, chạm bấm, hai ngón cuộn,
+    // chạm hai ngón chuột phải, chụm thu phóng. Chỉ áp dụng khi máy
+    // kia là pc; điện thoại vẫn chạm trực tiếp như cũ.
+    private boolean trackpadOn = true;
+    private volatile String peerKind = "";
+    private float cursorX = 0.5f, cursorY = 0.5f;
+    private View cursorView;
+    private float lastTouchX, lastTouchY;
+    private boolean trackpadDragging;
+    private int twoFingerMode; // 0 chưa rõ, 1 chụm thu phóng, 2 cuộn hai ngón
+    private float twoStartDist, twoStartCx, twoStartCy;
+    private float twoLastCx, twoLastCy;
+    private long twoDownAt;
+    private float scrollAccX, scrollAccY;
+    private final Rect tileDst = new Rect();
     private float zoomScale = 1f, zoomTx = 0f, zoomTy = 0f;
     private boolean pinching;
     private float pinchStartDist, pinchStartScale, pinchFocusX, pinchFocusY;
@@ -193,7 +243,12 @@ public class ViewerActivity extends Activity {
     private final Runnable holdChecker = () -> {
         if (control && !holdMode && !movedFar) {
             holdMode = true;
-            sendDown(downX, downY);
+            if (trackpadActive()) {
+                trackpadDragging = true;
+                send(pt("down", cursorX, cursorY));
+            } else {
+                sendDown(downX, downY);
+            }
         }
     };
 
@@ -243,6 +298,8 @@ public class ViewerActivity extends Activity {
         }, "dkx-viewer-decode");
         decodeThread.setDaemon(true);
         decodeThread.start();
+        trackpadOn = getSharedPreferences("dieukhienxa", MODE_PRIVATE)
+                .getBoolean("trackpad_mode", true);
         buildUi();
         startKeepAliveService();
         connectLoop();
@@ -357,6 +414,16 @@ public class ViewerActivity extends Activity {
         frame.addView(screen, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER));
+        cursorView = new View(this);
+        GradientDrawable cursorBg = new GradientDrawable();
+        cursorBg.setShape(GradientDrawable.OVAL);
+        cursorBg.setColor(Color.argb(200, 37, 99, 235));
+        cursorBg.setStroke(dp(2), Color.WHITE);
+        cursorView.setBackground(cursorBg);
+        cursorView.setVisibility(View.GONE);
+        frame.addView(cursorView, new FrameLayout.LayoutParams(dp(18), dp(18)));
+        screen.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, orr, ob) ->
+                updateCursorView());
         root.addView(frame);
         screen.setOnTouchListener(this::onScreenTouch);
 
@@ -447,6 +514,17 @@ public class ViewerActivity extends Activity {
         moreBox.addView(row6);
 
         LinearLayout row7 = new LinearLayout(this);
+        trackpadBtn = smallBtn(trackpadOn ? "Trackpad: Bật" : "Trackpad: Tắt", v -> {
+            trackpadOn = !trackpadOn;
+            getSharedPreferences("dieukhienxa", MODE_PRIVATE).edit()
+                    .putBoolean("trackpad_mode", trackpadOn).apply();
+            trackpadBtn.setText(trackpadOn ? "Trackpad: Bật" : "Trackpad: Tắt");
+            updateCursorView();
+            Toast.makeText(this, trackpadOn
+                    ? "Trackpad: vuốt di con trỏ, chạm bấm, hai ngón cuộn"
+                    : "Chạm trực tiếp như cũ", Toast.LENGTH_SHORT).show();
+        });
+        row7.addView(trackpadBtn);
         row7.addView(ctrlBtn("Duyệt file", v -> openBrowser()));
         row7.addView(smallBtn("In", v -> printFrame()));
         moreBox.addView(row7);
@@ -549,7 +627,10 @@ public class ViewerActivity extends Activity {
                     }
                     break;
                 }
-                try { Thread.sleep(backoff); } catch (InterruptedException e) { break; }
+                long sleepMs = backoff + (long) (backoff
+                        * (Math.random() * 0.5 - 0.25));
+                try { Thread.sleep(Math.max(250, sleepMs)); }
+                catch (InterruptedException e) { break; }
                 backoff = Math.min(15000, Math.max(1000, backoff * 2));
             }
         }, "dkx-viewer-ws");
@@ -604,6 +685,7 @@ public class ViewerActivity extends Activity {
                     if (roleKnown) ui.post(this::applyRoleUi);
                 }
                 if (!peerOn) {
+                    ui.post(this::updateCursorView);
                     if (ws != null) ws.resetEncryption();
                     encOnSent = false;
                     resetQualityMeasurement();
@@ -635,6 +717,9 @@ public class ViewerActivity extends Activity {
                 remoteH = (int) Json.num(json, "h", 0);
                 String name = Json.str(json, "name");
                 remoteAudio = Json.bool(json, "audio");
+                String kind = Json.str(json, "kind");
+                if (kind != null) peerKind = kind;
+                ui.post(this::updateCursorView);
                 remoteEnc = Json.bool(json, "enc");
                 // Chỉ người điều khiển mới gửi enc-on (máy chủ chặn
                 // enc-on của chỉ-xem). Chưa biết vai trò thì chờ role;
@@ -876,6 +961,11 @@ public class ViewerActivity extends Activity {
      *  vứt hết gói cũ, giữ gói mới nhất và xin khung đầy đủ đồng bộ lại
      *  (ô lưới bị vứt sẽ được khung đầy đủ lấp). */
     private void offerFrame(byte[] data) {
+        // Khung đầy đủ thay thế mọi ô cũ đang chờ: bỏ hàng đợi cũ để
+        // hình không trễ sau mạng yếu.
+        if (data.length > 0 && data[0] == 0x01 && frameQueue.size() > 4) {
+            frameQueue.clear();
+        }
         if (frameQueue.offer(data)) return;
         frameQueue.clear();
         frameQueue.offer(data);
@@ -929,6 +1019,7 @@ public class ViewerActivity extends Activity {
             if (bmp != null && screen != null) {
                 screen.setImageBitmap(bmp);
                 screen.invalidate();
+                updateCursorView();
             }
         });
     }
@@ -964,8 +1055,8 @@ public class ViewerActivity extends Activity {
         Bitmap tile = decodeJpeg(data, 17, data.length - 17);
         if (tile == null) return;
         remoteW = frameW; remoteH = frameH;
-        compositeCanvas.drawBitmap(tile, null,
-                new Rect(x, y, x + w, y + h), null);
+        tileDst.set(x, y, x + w, y + h);
+        compositeCanvas.drawBitmap(tile, null, tileDst, null);
         // tile tái dùng cho ô sau, không recycle.
         lastFrame = composite;
         // Nhiều ô của cùng một khung đến sát nhau: chỉ đếm ~1 khung
@@ -1033,6 +1124,7 @@ public class ViewerActivity extends Activity {
                 ? "Đang điều khiển · " + viewersCount + " người xem"
                 : "Chỉ xem · " + viewersCount
                         + " người xem (chat vẫn gửi được)");
+        updateCursorView();
         for (Button b : controlBtns) b.setEnabled(control);
         if (textInput != null) textInput.setEnabled(control);
         if (control) updateScreenBtn();
@@ -1169,7 +1261,181 @@ public class ViewerActivity extends Activity {
         return out;
     }
 
+
+    /**
+     * Trackpad máy tính: một ngón vuốt di con trỏ tương đối (có gia tốc
+     * nhẹ theo tốc độ vuốt), chạm bấm tại con trỏ, giữ rồi kéo để kéo
+     * thả, hai ngón vuốt cuộn, chạm hai ngón chuột phải, chụm hai ngón
+     * thu phóng hình. Phân biệt cuộn/chụm bằng độ đổi khoảng cách hai
+     * ngón: khoảng cách đổi rõ là chụm, tâm hai ngón đi mà khoảng cách
+     * giữ nguyên là cuộn.
+     */
+    private boolean onTrackpadTouch(MotionEvent e) {
+        float density = getResources().getDisplayMetrics().density;
+        switch (e.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                downX = lastTouchX = e.getX();
+                downY = lastTouchY = e.getY();
+                downAt = System.currentTimeMillis();
+                holdMode = false;
+                movedFar = false;
+                trackpadDragging = false;
+                twoFingerMode = 0;
+                ui.postDelayed(holdChecker, 400);
+                return true;
+            case MotionEvent.ACTION_POINTER_DOWN: {
+                ui.removeCallbacks(holdChecker);
+                if (trackpadDragging) {
+                    send(pt("up", cursorX, cursorY));
+                    trackpadDragging = false;
+                    holdMode = false;
+                }
+                pinching = false;
+                twoFingerMode = 0;
+                twoStartDist = Math.max(1f, pointerDist(e));
+                twoStartCx = twoLastCx = (e.getX(0) + e.getX(1)) / 2f;
+                twoStartCy = twoLastCy = (e.getY(0) + e.getY(1)) / 2f;
+                twoDownAt = System.currentTimeMillis();
+                scrollAccX = 0f;
+                scrollAccY = 0f;
+                pinchStartScale = zoomScale;
+                pinchFocusX = twoStartCx;
+                pinchFocusY = twoStartCy;
+                pinchStartTx = zoomTx;
+                pinchStartTy = zoomTy;
+                return true;
+            }
+            case MotionEvent.ACTION_MOVE: {
+                if (e.getPointerCount() >= 2) {
+                    float dist = Math.max(1f, pointerDist(e));
+                    float cx = (e.getX(0) + e.getX(1)) / 2f;
+                    float cy = (e.getY(0) + e.getY(1)) / 2f;
+                    if (twoFingerMode == 0) {
+                        float distChange = Math.abs(dist - twoStartDist);
+                        float centerMove = (float) Math.hypot(
+                                cx - twoStartCx, cy - twoStartCy);
+                        if (distChange > 24f * density
+                                && distChange > centerMove * 0.7f) {
+                            twoFingerMode = 1;
+                            pinching = true;
+                            pinchStartDist = twoStartDist;
+                        } else if (centerMove > 14f * density) {
+                            twoFingerMode = 2;
+                        }
+                    }
+                    if (twoFingerMode == 1) {
+                        float factor = dist / pinchStartDist;
+                        float newScale = Math.max(1f,
+                                Math.min(5f, pinchStartScale * factor));
+                        float ratio = newScale / pinchStartScale;
+                        zoomTx = pinchFocusX - (pinchFocusX - pinchStartTx) * ratio;
+                        zoomTy = pinchFocusY - (pinchFocusY - pinchStartTy) * ratio;
+                        zoomScale = newScale;
+                        applyZoom();
+                    } else if (twoFingerMode == 2) {
+                        // Vuốt hai ngón lên = cuộn xuống (nội dung đi theo
+                        // ngón), xuống = cuộn lên; ngang tương tự.
+                        scrollAccY += cy - twoLastCy;
+                        scrollAccX += cx - twoLastCx;
+                        float step = 30f * density;
+                        while (scrollAccY <= -step) {
+                            sendBtn("scrolldown");
+                            scrollAccY += step;
+                        }
+                        while (scrollAccY >= step) {
+                            sendBtn("scrollup");
+                            scrollAccY -= step;
+                        }
+                        while (scrollAccX <= -step) {
+                            sendBtn("scrollright");
+                            scrollAccX += step;
+                        }
+                        while (scrollAccX >= step) {
+                            sendBtn("scrollleft");
+                            scrollAccX -= step;
+                        }
+                    }
+                    twoLastCx = cx;
+                    twoLastCy = cy;
+                    return true;
+                }
+                float dx = e.getX() - lastTouchX;
+                float dy = e.getY() - lastTouchY;
+                lastTouchX = e.getX();
+                lastTouchY = e.getY();
+                if (Math.hypot(e.getX() - downX, e.getY() - downY)
+                        > 10f * density) {
+                    movedFar = true;
+                    ui.removeCallbacks(holdChecker);
+                }
+                if (!movedFar) return true;
+                float[] r = displayedRect();
+                if (r == null || r[2] <= 0 || r[3] <= 0) return true;
+                // Gia tốc nhẹ: vuốt nhanh đi xa hơn, vuốt chậm chính xác.
+                float speed = (float) Math.hypot(dx, dy) / density;
+                float gain = 1.35f + Math.min(1.15f, speed * 0.045f);
+                cursorX = Math.max(0f, Math.min(1f,
+                        cursorX + dx * gain / (r[2] * zoomScale)));
+                cursorY = Math.max(0f, Math.min(1f,
+                        cursorY + dy * gain / (r[3] * zoomScale)));
+                updateCursorView();
+                sendMoveCoalesced(cursorX, cursorY);
+                return true;
+            }
+            case MotionEvent.ACTION_POINTER_UP: {
+                long dur = System.currentTimeMillis() - twoDownAt;
+                float centerMove = (float) Math.hypot(
+                        twoLastCx - twoStartCx, twoLastCy - twoStartCy);
+                if (twoFingerMode == 0 && dur < 350
+                        && centerMove < 14f * density) {
+                    // Chạm hai ngón: chuột phải tại con trỏ.
+                    send(pt("move", cursorX, cursorY));
+                    sendBtn("right");
+                }
+                pinching = false;
+                twoFingerMode = 0;
+                downAt = 0;
+                movedFar = true;
+                return true;
+            }
+            case MotionEvent.ACTION_UP: {
+                ui.removeCallbacks(holdChecker);
+                ui.removeCallbacks(moveSender);
+                hasPendingMove = false;
+                if (downAt == 0) return true;
+                if (trackpadDragging) {
+                    send(pt("up", cursorX, cursorY));
+                    trackpadDragging = false;
+                } else if (!movedFar) {
+                    send(pt("tap", cursorX, cursorY));
+                } else {
+                    // Vuốt xong: chốt vị trí con trỏ cuối cùng.
+                    send(pt("move", cursorX, cursorY));
+                }
+                holdMode = false;
+                downAt = 0;
+                return true;
+            }
+            case MotionEvent.ACTION_CANCEL:
+                ui.removeCallbacks(holdChecker);
+                ui.removeCallbacks(moveSender);
+                hasPendingMove = false;
+                if (trackpadDragging) {
+                    send(pt("up", cursorX, cursorY));
+                    trackpadDragging = false;
+                }
+                pinching = false;
+                twoFingerMode = 0;
+                holdMode = false;
+                downAt = 0;
+                return true;
+            default:
+                return false;
+        }
+    }
+
     private boolean onScreenTouch(View v, MotionEvent e) {
+        if (trackpadActive() && control) return onTrackpadTouch(e);
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_POINTER_DOWN: {
                 // Ngón thứ hai: bắt đầu chụm thu phóng, hủy chạm/vuốt đang dở.
@@ -1221,23 +1487,8 @@ public class ViewerActivity extends Activity {
                     }
                 }
                 if (holdMode) {
-                    // Gộp vuốt về tối đa ~60 gói/giây, giữ điểm mới nhất:
-                    // màn hình 120Hz gửi mọi sự kiện là ngập mạng + mã hóa
-                    // trên luồng giao diện, máy kia cũng không xử lý kịp.
-                    long nowMs = System.currentTimeMillis();
-                    if (nowMs - lastMoveSentAt >= 16) {
-                        hasPendingMove = false;
-                        lastMoveSentAt = nowMs;
-                        float[] n = normalize(e.getX(), e.getY(), normA);
-                        if (n != null) send(pt("move", n[0], n[1]));
-                    } else {
-                        pendingMoveX = e.getX();
-                        pendingMoveY = e.getY();
-                        if (!hasPendingMove) {
-                            hasPendingMove = true;
-                            ui.postDelayed(moveSender, 16 - (nowMs - lastMoveSentAt));
-                        }
-                    }
+                    float[] n = normalize(e.getX(), e.getY(), normA);
+                    if (n != null) sendMoveCoalesced(n[0], n[1]);
                 }
                 return true;
             }
@@ -1338,6 +1589,7 @@ public class ViewerActivity extends Activity {
         screen.setTranslationX(zoomTx);
         screen.setTranslationY(zoomTy);
         zoomBtn.setText(String.format(Locale.US, "Thu phóng %.1fx", zoomScale));
+        updateCursorView();
     }
 
     private void resetZoom() {
