@@ -205,10 +205,11 @@ func main() {
 		}
 	}
 	if !acquireSingleInstance() {
-		fmt.Println("Điều Khiển Xa đã đang chạy (có thể đang chạy nền).")
-		fmt.Println("Muốn dừng bản chạy nền, mở chương trình kèm tham số: -dung")
+		// Đã có bản đang chạy nền: báo nó hiện cửa sổ có mã, không im lặng thoát.
+		_ = os.WriteFile(showRequestPath(), []byte("show"), 0o644)
 		return
 	}
+	go watchShowRequest()
 	writePidFile()
 	runningHidden.Store(hidden)
 	if hidden {

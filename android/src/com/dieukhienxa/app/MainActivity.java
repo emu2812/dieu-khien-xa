@@ -256,6 +256,19 @@ public class MainActivity extends Activity {
         e.setHintTextColor(MUTED);
         e.setBackground(rounded(FILL, 12));
         e.setPadding(dp(16), dp(14), dp(16), dp(14));
+        e.setSingleLine(true);
+        e.setFocusable(true);
+        e.setFocusableInTouchMode(true);
+        e.setSelectAllOnFocus(true);
+        e.setMinHeight(dp(56));
+        e.setOnClickListener(v -> {
+            e.requestFocus();
+            android.view.inputmethod.InputMethodManager imm =
+                    (android.view.inputmethod.InputMethodManager)
+                            getSystemService(INPUT_METHOD_SERVICE);
+            if (imm != null) imm.showSoftInput(e,
+                    android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+        });
         return e;
     }
 
@@ -640,7 +653,8 @@ public class MainActivity extends Activity {
         codeInput.setGravity(Gravity.CENTER);
         codeInput.setTextSize(20);
         // Không khóa bàn phím số: ô này còn nhận link mời dán vào (v9).
-        codeInput.setInputType(InputType.TYPE_CLASS_TEXT);
+        codeInput.setInputType(InputType.TYPE_CLASS_NUMBER);
+        codeInput.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_NEXT);
         codeInput.setTextSize(19);
         viewerSection.addView(codeInput, lp(12));
 
@@ -648,6 +662,7 @@ public class MainActivity extends Activity {
         passInput.setGravity(Gravity.CENTER);
         passInput.setTextSize(20);
         passInput.setInputType(InputType.TYPE_CLASS_NUMBER);
+        passInput.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
         passInput.setTextSize(19);
         viewerSection.addView(passInput, lp(10));
 

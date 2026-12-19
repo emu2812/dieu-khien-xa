@@ -7,7 +7,9 @@ package main
 
 import (
 	"fmt"
+	"os/exec"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"unsafe"
@@ -23,6 +25,7 @@ var (
 	procLoadCursorW   = user32.NewProc("LoadCursorW")
 	procSetBkMode     = gdi32.NewProc("SetBkMode")
 	procSetTextColor  = gdi32.NewProc("SetTextColor")
+	procGetWindowText = user32.NewProc("GetWindowTextW")
 )
 
 const (
@@ -47,6 +50,7 @@ const (
 	btnBackground = 2002
 	btnUpdate     = 2003
 	btnConsole    = 2004
+	btnConnectOther = 2005
 )
 
 var (
@@ -54,6 +58,8 @@ var (
 	guiCode    atomic.Uintptr
 	guiPass    atomic.Uintptr
 	guiStatus  atomic.Uintptr
+	guiOtherCode atomic.Uintptr
+	guiOtherPass atomic.Uintptr
 	guiStarted atomic.Bool
 	whiteBrush uintptr
 )
@@ -87,6 +93,19 @@ func setText(hwnd uintptr, s string) {
 	if hwnd != 0 {
 		procSetWindowText.Call(hwnd, uintptr(unsafe.Pointer(utf16Ptr(s))))
 	}
+}
+
+func getText(hwnd uintptr) string {
+	if hwnd == 0 { return "" }
+	buf := make([]uint16, 64)
+	n, _, _ := procGetWindowText.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	if n == 0 { return "" }
+	return strings.TrimSpace(syscall.UTF16ToString(buf[:n]))
+}
+func onlyDigits(s string, min, max int) bool {
+	if len(s) < min || len(s) > max { return false }
+	for _, c := range s { if c < '0' || c > '9' { return false } }
+	return true
 }
 
 var lastGuiText string
@@ -127,6 +146,17 @@ func guiWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 			go runUpdate()
 		case btnConsole:
 			showConsoleWindow()
+		case btnConnectOther:
+			code := getText(guiOtherCode.Load())
+			pass := getText(guiOtherPass.Load())
+			if !onlyDigits(code, 6, 6) || !onlyDigits(pass, 4, 8) {
+				setText(guiStatus.Load(), "Nhập mã 6 số và mật khẩu máy kia")
+				lastGuiText = ""
+				return 0
+			}
+			_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", connectLink(code, pass)).Start()
+			setText(guiStatus.Load(), "Đang mở trang điều khiển máy "+code)
+			lastGuiText = ""
 		}
 		return 0
 	case wmTimer:
@@ -197,7 +227,7 @@ func startGui() bool {
 		}
 		// Căn giữa màn hình chính thay vì vị trí mặc định của Windows.
 		sw, sh := primaryScreenSize()
-		winX, winY := (sw-440)/2, (sh-540)/2
+		winX, winY := (sw-440)/2, (sh-700)/2
 		if winX < 0 {
 			winX = 0
 		}
@@ -208,7 +238,7 @@ func startGui() bool {
 			uintptr(unsafe.Pointer(className)),
 			uintptr(unsafe.Pointer(utf16Ptr("Điều Khiển Xa"))),
 			wsOverlapped|wsVisible,
-			uintptr(int64(winX)), uintptr(int64(winY)), 440, 540, 0, 0, 0, 0)
+			uintptr(int64(winX)), uintptr(int64(winY)), 440, 700, 0, 0, 0, 0)
 		if hwnd == 0 {
 			ready <- false
 			return
@@ -222,13 +252,20 @@ func startGui() bool {
 
 		guiControl("STATIC", "Điều Khiển Xa", wsChild|wsVisible|ssCenter, 20, 36, 384, 36, 0, titleFont)
 		guiControl("STATIC", "Máy của tôi", wsChild|wsVisible|ssCenter, 20, 86, 384, 24, 0, smallFont)
-		guiCode.Store(guiControl("STATIC", "000000", wsChild|wsVisible|ssCenter, 20, 126, 384, 84, 0, codeFont))
+		initCode, _, _, _ := snapshotCreds()
+		guiCode.Store(guiControl("STATIC", initCode, wsChild|wsVisible|ssCenter, 20, 126, 384, 84, 0, codeFont))
 		guiPass.Store(guiControl("STATIC", "", wsChild|wsVisible|ssCenter, 20, 222, 384, 36, 0, passFont))
 		guiStatus.Store(guiControl("STATIC", "Đang chờ kết nối", wsChild|wsVisible|ssCenter, 20, 272, 384, 26, 0, smallFont))
 		guiControl("BUTTON", "Sao chép link", wsChild|wsVisible|wsTabStop|bsDefPushButton, 52, 330, 320, 48, btnCopyLink, btnFont)
 		guiControl("BUTTON", "Chạy nền", wsChild|wsVisible|wsTabStop|bsPushButton, 52, 390, 152, 44, btnBackground, btnFont)
 		guiControl("BUTTON", "Cập nhật", wsChild|wsVisible|wsTabStop|bsPushButton, 220, 390, 152, 44, btnUpdate, btnFont)
 		guiControl("BUTTON", "Lệnh nâng cao", wsChild|wsVisible|wsTabStop|bsPushButton, 52, 446, 320, 36, btnConsole, smallFont)
+		guiControl("STATIC", "Điều khiển máy khác", wsChild|wsVisible|ssCenter, 20, 500, 384, 24, 0, smallFont)
+		guiControl("STATIC", "Mã máy kia", wsChild|wsVisible|ssCenter, 52, 532, 152, 20, 0, smallFont)
+		guiControl("STATIC", "Mật khẩu", wsChild|wsVisible|ssCenter, 220, 532, 152, 20, 0, smallFont)
+		guiOtherCode.Store(guiControl("EDIT", "", wsChild|wsVisible|wsTabStop|0x00000001|0x00800000, 52, 554, 152, 40, 0, passFont))
+		guiOtherPass.Store(guiControl("EDIT", "", wsChild|wsVisible|wsTabStop|0x00000001|0x00800000, 220, 554, 152, 40, 0, passFont))
+		guiControl("BUTTON", "Kết nối máy kia", wsChild|wsVisible|wsTabStop|bsPushButton, 52, 606, 320, 44, btnConnectOther, btnFont)
 		guiRefresh()
 		procSetTimer.Call(hwnd, 1, 500, 0)
 		procUpdateWindow.Call(hwnd)

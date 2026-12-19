@@ -275,3 +275,8 @@ thì tự lùi về console.
 - Giữ nguyên ô lưới, hồ sơ quyền, cửa sổ đẹp và mọi chức năng;
   giao thức không đổi nên phía xem không cần cập nhật.
 - Nhấn/thả chuột gộp di chuyển + nút vào một lần SendInput.
+
+## Bản 11.3
+- Mở chương trình lần nữa khi đang chạy nền: cửa sổ có mã/mật khẩu hiện lại thay vì im lặng thoát (nguyên nhân "máy kia không có mã").
+- Cửa sổ chính thêm mục "Điều khiển máy khác": nhập mã 6 số + mật khẩu máy kia, bấm Kết nối máy kia mở trang điều khiển.
+- Mã hiện ngay từ lúc tạo cửa sổ.

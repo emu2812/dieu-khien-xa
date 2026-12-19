@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -80,5 +81,24 @@ func openLogFile() {
 	if err == nil {
 		os.Stdout = f
 		os.Stderr = f
+	}
+}
+
+func showRequestPath() string { return filepath.Join(os.TempDir(), "dieukhienxa-show.txt") }
+
+// watchShowRequest: mở chương trình lần nữa khi đang chạy nền thì hiện
+// cửa sổ đẹp có mã/mật khẩu thay vì không thấy gì.
+func watchShowRequest() {
+	for {
+		time.Sleep(500 * time.Millisecond)
+		if _, err := os.Stat(showRequestPath()); err == nil {
+			_ = os.Remove(showRequestPath())
+			runningHidden.Store(false)
+			if guiHwnd.Load() != 0 {
+				showGuiWindow()
+			} else if !startGui() {
+				showConsoleWindow()
+			}
+		}
 	}
 }
