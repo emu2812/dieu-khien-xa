@@ -1,9 +1,8 @@
 package main
 
-// Giao diện cửa sổ (11.4): chỉ nút cần hiện rõ — Sao chép link,
-// Chạy nền, Cập nhật, Dừng, Kết nối máy kia. Nút thừa (Lệnh nâng cao)
-// đã bỏ khỏi cửa sổ chính; console vẫn mở bằng tham số -console.
-// Console vẫn giữ cho lệnh nâng cao; GUI lỗi thì lùi về console.
+// Giao diện cửa sổ (11.5): mã/mật khẩu, bảo mật lưu cố định, hồ sơ
+// quyền và các nút cần thiết hiện rõ ngay cửa sổ chính. Console vẫn
+// giữ cho lệnh nâng cao; GUI lỗi thì lùi về console.
 
 import (
 	"fmt"
@@ -37,10 +36,21 @@ const (
 	ssCenter        = 0x00000001
 	bsPushButton    = 0x00000000
 	bsDefPushButton = 0x00000001
+	bsAutoCheckBox  = 0x00000003
+	bsAutoRadio     = 0x00000009
+	wsGroup         = 0x00020000
+	wsBorder        = 0x00800000
+	esCenter        = 0x00000001
+	esPassword      = 0x00000020
+	esNumber        = 0x00002000
+	bmGetCheck      = 0x00F0
+	bmSetCheck      = 0x00F1
+	bstChecked      = 1
 	wmCommand       = 0x0111
 	wmTimer         = 0x0113
 	wmClose         = 0x0010
 	wmCtlColorStatic = 0x0138
+	wmCtlColorBtn    = 0x0135
 	wmSetFont       = 0x0030
 	swShow          = 5
 	cwUseDefault    = 0x80000000
@@ -52,6 +62,11 @@ const (
 	btnUpdate     = 2003
 	btnStop       = 2004
 	btnConnectOther = 2005
+	btnFixedToggle  = 2006
+	btnChangePass   = 2007
+	btnProfileView  = 2008
+	btnProfileHelp  = 2009
+	btnProfileFull  = 2010
 )
 
 var (
@@ -61,6 +76,12 @@ var (
 	guiStatus  atomic.Uintptr
 	guiOtherCode atomic.Uintptr
 	guiOtherPass atomic.Uintptr
+	guiFixedToggle atomic.Uintptr
+	guiFixedPass atomic.Uintptr
+	guiSavedStatus atomic.Uintptr
+	guiProfileView atomic.Uintptr
+	guiProfileHelp atomic.Uintptr
+	guiProfileFull atomic.Uintptr
 	guiStarted atomic.Bool
 	whiteBrush uintptr
 )
@@ -109,7 +130,27 @@ func onlyDigits(s string, min, max int) bool {
 	return true
 }
 
+func setChecked(hwnd uintptr, checked bool) {
+	if hwnd == 0 {
+		return
+	}
+	v := uintptr(0)
+	if checked {
+		v = bstChecked
+	}
+	procSendMessageW.Call(hwnd, bmSetCheck, v, 0)
+}
+
+func isChecked(hwnd uintptr) bool {
+	if hwnd == 0 {
+		return false
+	}
+	r, _, _ := procSendMessageW.Call(hwnd, bmGetCheck, 0, 0)
+	return r == bstChecked
+}
+
 var lastGuiText string
+var lastGuiPass string
 
 func guiRefresh() {
 	code, pass, fixed, _ := snapshotCreds()
@@ -121,7 +162,12 @@ func guiRefresh() {
 	if fixed {
 		kind = "mã cố định"
 	}
-	key := code + "|" + pass + "|" + status + "|" + kind
+	profile := hostProfile.Load()
+	saved := "Chưa lưu · tắt mở sẽ đổi mã và mật khẩu"
+	if fixed {
+		saved = "Đã lưu · tắt mở vẫn giữ nguyên"
+	}
+	key := fmt.Sprintf("%s|%s|%s|%s|%d", code, pass, status, kind, profile)
 	if key == lastGuiText {
 		return
 	}
@@ -129,6 +175,19 @@ func guiRefresh() {
 	setText(guiCode.Load(), code)
 	setText(guiPass.Load(), "Mật khẩu  "+pass+"   ·   "+kind)
 	setText(guiStatus.Load(), status)
+	setChecked(guiFixedToggle.Load(), fixed)
+	setText(guiSavedStatus.Load(), saved)
+	setChecked(guiProfileView.Load(), profile == profileView)
+	setChecked(guiProfileHelp.Load(), profile == profileSupport)
+	setChecked(guiProfileFull.Load(), profile == profileFull)
+	// Chỉ đồng bộ ô mật khẩu cố định khi mật khẩu thật đổi và người dùng
+	// chưa sửa dở một giá trị khác.
+	if pass != lastGuiPass {
+		if cur := getText(guiFixedPass.Load()); cur == "" || cur == lastGuiPass {
+			setText(guiFixedPass.Load(), pass)
+		}
+		lastGuiPass = pass
+	}
 }
 
 func guiWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
@@ -141,6 +200,67 @@ func guiWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 				setText(guiStatus.Load(), "Đã sao chép link kết nối")
 				lastGuiText = ""
 			}
+		case btnFixedToggle:
+			code, pass, fixed, _ := snapshotCreds()
+			if isChecked(guiFixedToggle.Load()) {
+				newPass := getText(guiFixedPass.Load())
+				if newPass == "" {
+					newPass = pass
+				}
+				if !validFixedPass(newPass) {
+					setChecked(guiFixedToggle.Load(), fixed)
+					setText(guiSavedStatus.Load(), "Mật khẩu cố định phải gồm 4-8 chữ số")
+					return 0
+				}
+				if _, err := saveFixedConfig(code, newPass); err != nil {
+					setChecked(guiFixedToggle.Load(), fixed)
+					setText(guiSavedStatus.Load(), "Không lưu được: "+err.Error())
+					return 0
+				}
+				setCreds(code, newPass, true)
+				setText(guiSavedStatus.Load(), "Đã lưu · tắt mở vẫn giữ nguyên")
+			} else {
+				if _, err := deleteFixedConfig(); err != nil {
+					setChecked(guiFixedToggle.Load(), fixed)
+					setText(guiSavedStatus.Load(), "Không xóa được mã cố định: "+err.Error())
+					return 0
+				}
+				newCode, newPass := randomDigits(6), randomDigits(4)
+				setCreds(newCode, newPass, false)
+				setText(guiSavedStatus.Load(), "Đã tắt mã cố định · mã mới chỉ dùng lần này")
+			}
+			lastGuiText = ""
+			guiRefresh()
+		case btnChangePass:
+			code, _, _, _ := snapshotCreds()
+			newPass := getText(guiFixedPass.Load())
+			if !validFixedPass(newPass) {
+				setText(guiSavedStatus.Load(), "Mật khẩu cố định phải gồm 4-8 chữ số")
+				return 0
+			}
+			if _, err := saveFixedConfig(code, newPass); err != nil {
+				setText(guiSavedStatus.Load(), "Không lưu được: "+err.Error())
+				return 0
+			}
+			setCreds(code, newPass, true)
+			setText(guiSavedStatus.Load(), "Đã đổi và lưu mật khẩu · tắt mở vẫn giữ nguyên")
+			lastGuiText = ""
+			guiRefresh()
+		case btnProfileView, btnProfileHelp, btnProfileFull:
+			var profile int32 = profileFull
+			switch wParam & 0xFFFF {
+			case btnProfileView:
+				profile = profileView
+			case btnProfileHelp:
+				profile = profileSupport
+			}
+			if err := saveProfileConfig(profile); err != nil {
+				setText(guiSavedStatus.Load(), "Không lưu được hồ sơ quyền: "+err.Error())
+			} else {
+				setText(guiSavedStatus.Load(), "Đã lưu hồ sơ quyền: "+profileName(profile))
+			}
+			lastGuiText = ""
+			guiRefresh()
 		case btnBackground:
 			hideGuiToBackground()
 		case btnUpdate:
@@ -166,7 +286,7 @@ func guiWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 	case wmClose:
 		hideGuiToBackground()
 		return 0
-	case wmCtlColorStatic:
+	case wmCtlColorStatic, wmCtlColorBtn:
 		procSetBkMode.Call(wParam, transparentBk)
 		procSetTextColor.Call(wParam, 0x00111111)
 		return whiteBrush
@@ -228,7 +348,7 @@ func startGui() bool {
 		}
 		// Căn giữa màn hình chính thay vì vị trí mặc định của Windows.
 		sw, sh := primaryScreenSize()
-		winX, winY := (sw-440)/2, (sh-700)/2
+		winX, winY := (sw-440)/2, (sh-790)/2
 		if winX < 0 {
 			winX = 0
 		}
@@ -239,7 +359,7 @@ func startGui() bool {
 			uintptr(unsafe.Pointer(className)),
 			uintptr(unsafe.Pointer(utf16Ptr("Điều Khiển Xa"))),
 			wsOverlapped|wsVisible,
-			uintptr(int64(winX)), uintptr(int64(winY)), 440, 700, 0, 0, 0, 0)
+			uintptr(int64(winX)), uintptr(int64(winY)), 440, 790, 0, 0, 0, 0)
 		if hwnd == 0 {
 			ready <- false
 			return
@@ -251,22 +371,36 @@ func startGui() bool {
 		smallFont := makeFont(16, false)
 		btnFont := makeFont(17, false)
 
-		guiControl("STATIC", "Điều Khiển Xa", wsChild|wsVisible|ssCenter, 20, 36, 384, 36, 0, titleFont)
-		guiControl("STATIC", "Máy của tôi", wsChild|wsVisible|ssCenter, 20, 86, 384, 24, 0, smallFont)
-		initCode, _, _, _ := snapshotCreds()
-		guiCode.Store(guiControl("STATIC", initCode, wsChild|wsVisible|ssCenter, 20, 126, 384, 84, 0, codeFont))
-		guiPass.Store(guiControl("STATIC", "", wsChild|wsVisible|ssCenter, 20, 222, 384, 36, 0, passFont))
-		guiStatus.Store(guiControl("STATIC", "Đang chờ kết nối", wsChild|wsVisible|ssCenter, 20, 272, 384, 26, 0, smallFont))
-		guiControl("BUTTON", "Sao chép link", wsChild|wsVisible|wsTabStop|bsDefPushButton, 52, 330, 320, 48, btnCopyLink, btnFont)
-		guiControl("BUTTON", "Chạy nền", wsChild|wsVisible|wsTabStop|bsPushButton, 52, 390, 152, 44, btnBackground, btnFont)
-		guiControl("BUTTON", "Cập nhật", wsChild|wsVisible|wsTabStop|bsPushButton, 220, 390, 152, 44, btnUpdate, btnFont)
-		guiControl("BUTTON", "Dừng", wsChild|wsVisible|wsTabStop|bsPushButton, 52, 446, 320, 40, btnStop, btnFont)
-		guiControl("STATIC", "Điều khiển máy khác", wsChild|wsVisible|ssCenter, 20, 500, 384, 24, 0, smallFont)
-		guiControl("STATIC", "Mã máy kia", wsChild|wsVisible|ssCenter, 52, 532, 152, 20, 0, smallFont)
-		guiControl("STATIC", "Mật khẩu", wsChild|wsVisible|ssCenter, 220, 532, 152, 20, 0, smallFont)
-		guiOtherCode.Store(guiControl("EDIT", "", wsChild|wsVisible|wsTabStop|0x00000001|0x00800000, 52, 554, 152, 40, 0, passFont))
-		guiOtherPass.Store(guiControl("EDIT", "", wsChild|wsVisible|wsTabStop|0x00000001|0x00800000, 220, 554, 152, 40, 0, passFont))
-		guiControl("BUTTON", "Kết nối máy kia", wsChild|wsVisible|wsTabStop|bsPushButton, 52, 606, 320, 44, btnConnectOther, btnFont)
+		guiControl("STATIC", "Điều Khiển Xa", wsChild|wsVisible|ssCenter, 20, 24, 384, 36, 0, titleFont)
+		guiControl("STATIC", "Máy của tôi", wsChild|wsVisible|ssCenter, 20, 66, 384, 24, 0, smallFont)
+		initCode, initPass, initFixed, _ := snapshotCreds()
+		guiCode.Store(guiControl("STATIC", initCode, wsChild|wsVisible|ssCenter, 20, 94, 384, 76, 0, codeFont))
+		guiPass.Store(guiControl("STATIC", "", wsChild|wsVisible|ssCenter, 20, 176, 384, 34, 0, passFont))
+		guiStatus.Store(guiControl("STATIC", "Đang chờ kết nối", wsChild|wsVisible|ssCenter, 20, 216, 384, 24, 0, smallFont))
+
+		guiControl("STATIC", "Bảo mật", wsChild|wsVisible|ssCenter, 20, 252, 384, 24, 0, btnFont)
+		guiFixedToggle.Store(guiControl("BUTTON", "Lưu mã cố định", wsChild|wsVisible|wsTabStop|bsAutoCheckBox, 52, 282, 150, 30, btnFixedToggle, btnFont))
+		setChecked(guiFixedToggle.Load(), initFixed)
+		guiControl("STATIC", "Mật khẩu cố định", wsChild|wsVisible|ssCenter, 52, 318, 180, 20, 0, smallFont)
+		guiFixedPass.Store(guiControl("EDIT", initPass, wsChild|wsVisible|wsTabStop|wsBorder|esCenter|esNumber|esPassword, 52, 340, 180, 40, 0, passFont))
+		lastGuiPass = initPass
+		guiControl("BUTTON", "Đổi mật khẩu", wsChild|wsVisible|wsTabStop|bsPushButton, 244, 340, 128, 40, btnChangePass, btnFont)
+		guiSavedStatus.Store(guiControl("STATIC", "", wsChild|wsVisible|ssCenter, 20, 386, 384, 24, 0, smallFont))
+		guiControl("STATIC", "Hồ sơ quyền", wsChild|wsVisible|ssCenter, 20, 418, 384, 24, 0, btnFont)
+		guiProfileView.Store(guiControl("BUTTON", "Chỉ xem", wsChild|wsVisible|wsTabStop|wsGroup|bsAutoRadio, 52, 446, 96, 28, btnProfileView, smallFont))
+		guiProfileHelp.Store(guiControl("BUTTON", "Hỗ trợ", wsChild|wsVisible|wsTabStop|bsAutoRadio, 160, 446, 96, 28, btnProfileHelp, smallFont))
+		guiProfileFull.Store(guiControl("BUTTON", "Toàn quyền", wsChild|wsVisible|wsTabStop|bsAutoRadio, 268, 446, 104, 28, btnProfileFull, smallFont))
+
+		guiControl("BUTTON", "Sao chép link", wsChild|wsVisible|wsTabStop|bsDefPushButton, 52, 486, 320, 44, btnCopyLink, btnFont)
+		guiControl("BUTTON", "Chạy nền", wsChild|wsVisible|wsTabStop|bsPushButton, 52, 540, 100, 40, btnBackground, btnFont)
+		guiControl("BUTTON", "Cập nhật", wsChild|wsVisible|wsTabStop|bsPushButton, 162, 540, 100, 40, btnUpdate, btnFont)
+		guiControl("BUTTON", "Dừng", wsChild|wsVisible|wsTabStop|bsPushButton, 272, 540, 100, 40, btnStop, btnFont)
+		guiControl("STATIC", "Điều khiển máy khác", wsChild|wsVisible|ssCenter, 20, 594, 384, 24, 0, btnFont)
+		guiControl("STATIC", "Mã máy kia", wsChild|wsVisible|ssCenter, 52, 622, 152, 20, 0, smallFont)
+		guiControl("STATIC", "Mật khẩu", wsChild|wsVisible|ssCenter, 220, 622, 152, 20, 0, smallFont)
+		guiOtherCode.Store(guiControl("EDIT", "", wsChild|wsVisible|wsTabStop|wsBorder|esCenter|esNumber, 52, 644, 152, 40, 0, passFont))
+		guiOtherPass.Store(guiControl("EDIT", "", wsChild|wsVisible|wsTabStop|wsBorder|esCenter|esNumber|esPassword, 220, 644, 152, 40, 0, passFont))
+		guiControl("BUTTON", "Kết nối máy kia", wsChild|wsVisible|wsTabStop|bsPushButton, 52, 694, 320, 44, btnConnectOther, btnFont)
 		guiRefresh()
 		procSetTimer.Call(hwnd, 1, 500, 0)
 		procUpdateWindow.Call(hwnd)

@@ -31,8 +31,15 @@ Chương trình cho phép điện thoại Android (hoặc máy tính khác) xem 
 
 ## Mã cố định và tự chạy khi đăng nhập (giao thức v3)
 
-Mặc định mã + mật khẩu sinh mới mỗi lần mở. Muốn dùng một mã cố định
-cho máy này (kiểu UltraViewer), gõ trong cửa sổ chương trình:
+Mặc định mã + mật khẩu sinh mới mỗi lần mở. Trong cửa sổ chính, mục
+**Bảo mật** có công tắc **Mã cố định**, ô **Mật khẩu cố định** và nút
+**Đổi mật khẩu**. Bật mã cố định hoặc bấm Đổi mật khẩu là lưu ngay;
+dòng trạng thái ghi rõ đã lưu hay chưa lưu. Đã lưu thì tắt mở chương
+trình vẫn giữ nguyên mã + mật khẩu. Tắt mã cố định sẽ sinh mã mới chỉ
+dùng lần mở đó. Mục **Hồ sơ quyền** ngay dưới cho chọn Chỉ xem / Hỗ trợ /
+Toàn quyền và cũng lưu cho mọi lần mở sau.
+
+Cũng đặt được bằng lệnh trong cửa sổ chương trình:
 
 - `macodinh 123456 8888` — đặt mã cố định 6 số + mật khẩu 4-8 số.
   Áp dụng ngay (chương trình tự kết nối lại bằng mã mới; máy kia đang
@@ -284,3 +291,9 @@ thì tự lùi về console.
 - Mở chương trình lần nữa khi đang chạy nền: cửa sổ có mã/mật khẩu hiện lại thay vì im lặng thoát (nguyên nhân "máy kia không có mã").
 - Cửa sổ chính thêm mục "Điều khiển máy khác": nhập mã 6 số + mật khẩu máy kia, bấm Kết nối máy kia mở trang điều khiển.
 - Mã hiện ngay từ lúc tạo cửa sổ.
+
+## Bản 11.5
+
+- Cửa sổ chính hiện rõ mục Bảo mật: công tắc Mã cố định, ô Mật khẩu cố định, nút Đổi mật khẩu, trạng thái đã lưu/chưa lưu; tắt mở giữ nguyên khi đã lưu.
+- Hồ sơ quyền Chỉ xem / Hỗ trợ / Toàn quyền hiện ngay cửa sổ chính, đổi là lưu và áp dụng ngay.
+- Tắt mã cố định vẫn giữ cài đặt hỏi chấp nhận và hồ sơ quyền.

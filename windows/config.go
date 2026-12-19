@@ -109,6 +109,35 @@ func loadFixedConfig() (*fixedConfig, error) {
 	return nil, nil
 }
 
+// writeConfigContent ghi cấu hình nguyên tử vào vị trí ghi được đầu tiên.
+func writeConfigContent(content string) (string, error) {
+	var lastErr error
+	for _, path := range configCandidates() {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			lastErr = err
+			continue
+		}
+		tmp := path + ".tmp"
+		if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
+			lastErr = err
+			continue
+		}
+		if err := os.Rename(tmp, path); err != nil {
+			_ = os.Remove(path)
+			if err := os.Rename(tmp, path); err != nil {
+				lastErr = err
+				_ = os.Remove(tmp)
+				continue
+			}
+		}
+		return path, nil
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("không xác định được nơi lưu cấu hình")
+	}
+	return "", lastErr
+}
+
 // saveFixedConfig ghi mã cố định; ưu tiên cạnh exe, không ghi được thì
 // chuyển sang %APPDATA%\DieuKhienXa. Trả đường dẫn đã lưu.
 func saveFixedConfig(code, pass string) (string, error) {
@@ -127,34 +156,7 @@ func saveFixedConfig(code, pass string) (string, error) {
 		"pass=" + pass + "\r\n" +
 		"hoi=" + hoi + "\r\n" +
 		"quyen=" + profileKey(hostProfile.Load()) + "\r\n"
-	var lastErr error
-	for _, path := range configCandidates() {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			lastErr = err
-			continue
-		}
-		// Ghi file tạm rồi đổi tên để không hỏng cấu hình khi mất điện giữa chừng.
-		tmp := path + ".tmp"
-		if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
-			lastErr = err
-			continue
-		}
-		if err := os.Rename(tmp, path); err != nil {
-			// Windows: Rename không ghi đè file đích đang tồn tại ở một số
-			// trường hợp; xóa đích rồi thử lại.
-			_ = os.Remove(path)
-			if err := os.Rename(tmp, path); err != nil {
-				lastErr = err
-				_ = os.Remove(tmp)
-				continue
-			}
-		}
-		return path, nil
-	}
-	if lastErr == nil {
-		lastErr = fmt.Errorf("không xác định được nơi lưu cấu hình")
-	}
-	return "", lastErr
+	return writeConfigContent(content)
 }
 
 // deleteFixedConfig xóa file cấu hình ở mọi vị trí có thể.
@@ -163,14 +165,33 @@ func deleteFixedConfig() (bool, error) {
 	removed := false
 	var lastErr error
 	for _, path := range configCandidates() {
-		err := os.Remove(path)
-		if err == nil {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			if !os.IsNotExist(err) {
+				lastErr = err
+			}
+			continue
+		}
+		if strings.Contains(string(data), "code=") || strings.Contains(string(data), "pass=") {
 			removed = true
-		} else if !os.IsNotExist(err) {
+		}
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			lastErr = err
 		}
 	}
-	return removed, lastErr
+	if lastErr != nil {
+		return removed, lastErr
+	}
+	// Giữ cài đặt hỏi chấp nhận + hồ sơ quyền khi tắt mã cố định.
+	hoi := "0"
+	if askAccept.Load() {
+		hoi = "1"
+	}
+	content := "; Dieu Khien Xa\r\nhoi=" + hoi + "\r\nquyen=" + profileKey(hostProfile.Load()) + "\r\n"
+	if _, err := writeConfigContent(content); err != nil {
+		return removed, err
+	}
+	return removed, nil
 }
 
 // saveAskConfig lưu cài đặt hỏi chấp nhận, giữ nguyên mã cố định nếu có.

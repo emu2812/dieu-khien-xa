@@ -3,6 +3,13 @@
 App Android điều khiển từ xa hai chiều điện thoại ↔ máy tính Windows, kiểu UltraViewer.
 Java thuần, không thư viện ngoài, không Gradle. Package `com.dieukhienxa.app`, minSdk 26, targetSdk 34.
 
+## Bản 11.5 (versionCode 22) — bảo mật hiện rõ
+- Khối Máy của tôi hiện rõ mục Bảo mật: công tắc Mã cố định, ô mã cố định,
+  ô đặt mật khẩu cố định, nút Lưu mã và mật khẩu, nút Đổi mật khẩu.
+- Dòng trạng thái cho biết đã lưu trên máy (tắt/mở app giữ nguyên) hay chưa
+  lưu cố định (đổi mỗi lần mở). Một dòng tóm tắt quyền người kết nối và
+  hỏi chấp nhận; đổi chi tiết trong Thêm.
+
 ## Bản 11.4 (versionCode 21) — nút cần hiện rõ
 - Màn hình điều khiển: hàng nút luôn hiện Quay lại / Trang chủ / Gần đây /
   Gửi file / Bật tiếng / Ngắt; mọi nút phụ còn lại trong Thêm, không trùng.

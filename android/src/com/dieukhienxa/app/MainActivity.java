@@ -65,7 +65,7 @@ public class MainActivity extends Activity {
     private final SecureRandom random = new SecureRandom();
     private final Handler ui = new Handler(Looper.getMainLooper());
 
-    private TextView codeView, passView, hostStatus, modeView;
+    private TextView codeView, passView, hostStatus, modeView, securityStatus, securitySummary;
     private Button startBtn, stopBtn, accessBtn, sendFileBtn, sendFolderBtn, newCodeBtn, saveFixedBtn, batteryBtn;
     // Đợt 4 (v9)
     private Button inviteBtn, historyBtn;
@@ -404,8 +404,10 @@ public class MainActivity extends Activity {
         qrBox.addView(copyLinkBtn, lp(6));
         refreshQr();
 
-        LinearLayout fixedSection = hostMore;
-        fixedSection.addView(muted("Cài đặt", 13), lp(20));
+        LinearLayout fixedSection = new LinearLayout(this);
+        fixedSection.setOrientation(LinearLayout.VERTICAL);
+        hostSection.addView(fixedSection);
+        fixedSection.addView(muted("Bảo mật", 13), lp(20));
         fixedSwitch = new Switch(this);
         fixedSwitch.setText("Mã cố định");
         fixedSwitch.setTextSize(16);
@@ -416,15 +418,15 @@ public class MainActivity extends Activity {
         fixedBox = new LinearLayout(this);
         fixedBox.setOrientation(LinearLayout.VERTICAL);
         fixedBox.setVisibility(fixedMode ? View.VISIBLE : View.GONE);
-        fixedCodeInput = input("Mã 6 số");
+        fixedCodeInput = input("Mã cố định 6 số");
         fixedCodeInput.setInputType(InputType.TYPE_CLASS_NUMBER);
         fixedCodeInput.setTextSize(17);
         fixedBox.addView(fixedCodeInput, lp(8));
-        fixedPassInput = input("Mật khẩu 4-8 số");
+        fixedPassInput = input("Đặt mật khẩu cố định 4-8 số");
         fixedPassInput.setInputType(InputType.TYPE_CLASS_NUMBER);
         fixedPassInput.setTextSize(17);
         fixedBox.addView(fixedPassInput, lp(8));
-        saveFixedBtn = button("Lưu");
+        saveFixedBtn = button("Lưu mã và mật khẩu");
         saveFixedBtn.setOnClickListener(v -> {
             if (HostService.running) {
                 toast("Hãy bấm Dừng trước khi đổi mã cố định");
@@ -435,7 +437,32 @@ public class MainActivity extends Activity {
             }
         });
         fixedBox.addView(saveFixedBtn, lp(8));
+        Button changePassBtn = button("Đổi mật khẩu");
+        changePassBtn.setOnClickListener(v -> {
+            if (HostService.running) {
+                toast("Hãy bấm Dừng trước khi đổi mật khẩu");
+                return;
+            }
+            String np = String.format("%06d", random.nextInt(1000000));
+            fixedPassInput.setText(np);
+            if (fixedMode) {
+                if (applyFixedFromInputs()) {
+                    toast("Đã đổi và lưu mật khẩu mới — tắt/mở app vẫn giữ nguyên");
+                }
+            } else {
+                pass = np;
+                refreshCodeViews();
+                toast("Đã đổi mật khẩu phiên này — bật Mã cố định rồi Lưu để giữ khi mở lại");
+            }
+        });
+        fixedBox.addView(changePassBtn, lp(8));
         fixedSection.addView(fixedBox);
+        securityStatus = muted("", 13);
+        securityStatus.setGravity(Gravity.CENTER);
+        fixedSection.addView(securityStatus, lp(8));
+        securitySummary = muted("", 13);
+        securitySummary.setGravity(Gravity.CENTER);
+        fixedSection.addView(securitySummary, lp(4));
         if (fixedMode) {
             fixedCodeInput.setText(code);
             fixedPassInput.setText(pass);
@@ -475,14 +502,15 @@ public class MainActivity extends Activity {
         askSwitch.setChecked(prefs().getBoolean(KEY_ASK_ACCEPT, false));
         askSwitch.setOnCheckedChangeListener((btn, checked) -> {
             prefs().edit().putBoolean(KEY_ASK_ACCEPT, checked).apply();
+            refreshSecuritySummary();
             toast(checked
                     ? "Bật: máy kia vào phải chờ bạn bấm Chấp nhận"
                     : "Tắt: ai có mã + mật khẩu là vào thẳng");
         });
-        fixedSection.addView(askSwitch, lp(8));
+        hostMore.addView(askSwitch, lp(8));
 
         // Đợt 6 (v11): hồ sơ quyền cho người kết nối vào máy này.
-        fixedSection.addView(muted("Quyền người kết nối", 13), lp(20));
+        hostMore.addView(muted("Quyền người kết nối", 13), lp(20));
         RadioGroup profileGroup = new RadioGroup(this);
         profileGroup.setOrientation(RadioGroup.VERTICAL);
         String[] profileNames = {"Chỉ xem", "Hỗ trợ", "Toàn quyền"};
@@ -508,12 +536,15 @@ public class MainActivity extends Activity {
             int profile = checkedId - 1;
             prefs().edit().putInt(HostService.KEY_HOST_PROFILE, profile).apply();
             profileDesc.setText(profileDescription(profile));
+            refreshSecuritySummary();
             HostService.refreshProfileUi();
             toast("Hồ sơ quyền: " + profileNames[profile]
                     + " (áp dụng ngay, kể cả phiên đang chạy)");
         });
-        fixedSection.addView(profileGroup, lp(4));
-        fixedSection.addView(profileDesc, lp(2));
+        hostMore.addView(profileGroup, lp(4));
+        hostMore.addView(profileDesc, lp(2));
+        refreshSecuritySummary();
+        refreshCodeViews();
 
         newCodeBtn = button("Đổi mã");
         newCodeBtn.setOnClickListener(v -> {
@@ -734,12 +765,29 @@ public class MainActivity extends Activity {
         setContentView(scroll);
     }
 
+    private void refreshSecuritySummary() {
+        if (securitySummary == null) return;
+        String[] names = {"Chỉ xem", "Hỗ trợ", "Toàn quyền"};
+        int profile = prefs().getInt(HostService.KEY_HOST_PROFILE,
+                HostService.PROFILE_FULL);
+        if (profile < 0 || profile > 2) profile = HostService.PROFILE_FULL;
+        boolean ask = prefs().getBoolean(KEY_ASK_ACCEPT, false);
+        securitySummary.setText("Quyền: " + names[profile]
+                + " · Hỏi chấp nhận: " + (ask ? "Bật" : "Tắt")
+                + " (đổi trong Thêm)");
+    }
+
     private void refreshCodeViews() {
         codeView.setText(code);
         passView.setText(pass);
         if (modeView != null) {
-            modeView.setText("Mã cố định");
-            modeView.setVisibility(fixedMode ? View.VISIBLE : View.GONE);
+            modeView.setText(fixedMode ? "Mã cố định" : "Mã ngẫu nhiên");
+            modeView.setVisibility(View.VISIBLE);
+        }
+        if (securityStatus != null) {
+            securityStatus.setText(fixedMode
+                    ? "Đã lưu trên máy này — tắt/mở app vẫn giữ nguyên mã và mật khẩu"
+                    : "Chưa lưu cố định — mã và mật khẩu đổi mỗi lần mở app");
         }
         if (newCodeBtn != null) newCodeBtn.setEnabled(!fixedMode);
         refreshQr();
